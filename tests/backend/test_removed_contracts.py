@@ -7,7 +7,6 @@ from agent_backend.config import BucketSettings, ControlConfig, FrontendSettings
 from agent_backend.ingress import Inbound
 from agent_backend.models import Submit
 from container_up.server import create_app
-from web_server.app import InboundRequest
 
 
 @pytest.mark.parametrize(
@@ -60,18 +59,14 @@ def test_configuration_rejects_deleted_fields(schema, values):
         schema.model_validate(values)
 
 
-@pytest.mark.parametrize("schema", [Inbound, InboundRequest])
-def test_chat_id_defaults_when_absent_or_blank(schema):
+def test_chat_id_defaults_when_absent_or_blank():
     values = {"user_id": "alice", "content": "hello"}
-    if schema is InboundRequest:
-        values["frontend_id"] = "web"
-    assert schema.model_validate(values).chat_id == "default"
-    assert schema.model_validate({**values, "chat_id": ""}).chat_id == "default"
-    assert schema.model_validate({**values, "chat_id": None}).chat_id == "default"
+    assert Inbound.model_validate(values).chat_id == "default"
+    assert Inbound.model_validate({**values, "chat_id": ""}).chat_id == "default"
+    assert Inbound.model_validate({**values, "chat_id": None}).chat_id == "default"
 
 
-@pytest.mark.parametrize("schema", [Inbound, InboundRequest])
-def test_unknown_inbound_fields_are_ignored(schema):
+def test_unknown_inbound_fields_are_ignored():
     values = {
         "user_id": "alice",
         "content": "hello",
@@ -79,7 +74,7 @@ def test_unknown_inbound_fields_are_ignored(schema):
         "raw": {"legacy": True},
         "frontend_id": "web",
     }
-    assert schema.model_validate(values).chat_id == "c1"
+    assert Inbound.model_validate(values).chat_id == "c1"
 
 
 def test_only_canonical_cu_routes_remain(tmp_path):

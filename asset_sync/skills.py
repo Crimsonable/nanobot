@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 from asset_sync.config import SkillSpec
+from asset_sync.errors import AssetPlatformError, platform_response
 from asset_sync.hashing import file_sha256
 from asset_sync.source import Source
 
@@ -15,30 +16,30 @@ def file_manifest(payload: object) -> dict[str, str]:
     """Validate list_version_files() before using its paths or checksums."""
     items = payload.get("items") if isinstance(payload, dict) else payload
     if not isinstance(items, list) or not items:
-        raise ValueError("skill file list must be a nonempty list")
+        raise AssetPlatformError("skill file list must be a nonempty list")
     if isinstance(payload, dict) and payload.get("next_page_token"):
-        raise ValueError("incomplete skill file list")
+        raise AssetPlatformError("incomplete skill file list")
     if isinstance(payload, dict) and payload.get("total", len(items)) != len(items):
-        raise ValueError("incomplete skill file list")
+        raise AssetPlatformError("incomplete skill file list")
     files = {}
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError("skill file entry must be an object")
+            raise AssetPlatformError("skill file entry must be an object")
         name, checksum = item.get("path"), item.get("sha256")
         if not isinstance(name, str) or not name:
-            raise ValueError("skill file path is required")
+            raise AssetPlatformError("skill file path is required")
         path = PurePosixPath(name)
         if (not path.parts or path.is_absolute() or path.as_posix() != name or ".." in path.parts
                 or any(c in name for c in "\\:\x00") or name in files):
-            raise ValueError(f"unsafe or duplicate skill file path: {name}")
+            raise AssetPlatformError(f"unsafe or duplicate skill file path: {name}")
         if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
-            raise ValueError(f"missing or invalid sha256 for {name}")
+            raise AssetPlatformError(f"missing or invalid sha256 for {name}")
         files[name] = checksum.lower()
     if "SKILL.md" not in files:
-        raise ValueError("skill file list must include root SKILL.md")
+        raise AssetPlatformError("skill file list must include root SKILL.md")
     for name in files:
         if any(parent.as_posix() in files for parent in PurePosixPath(name).parents):
-            raise ValueError(f"conflicting skill file path: {name}")
+            raise AssetPlatformError(f"conflicting skill file path: {name}")
     return files
 
 
@@ -97,12 +98,17 @@ def sync_skill(spec: SkillSpec, target: Path, source: Source, *, dry_run: bool =
         for name, checksum in expected.items():
             destination = staged / name
             if destination.resolve() != destination.absolute():
-                raise ValueError(f"downloaded skill file is a symbolic link: {name}")
-            if file_sha256(destination) != checksum:
-                raise ValueError(f"downloaded skill file sha256 mismatch: {name}")
+                raise AssetPlatformError(f"downloaded skill file is a symbolic link: {name}")
+            try:
+                actual = file_sha256(destination)
+            except FileNotFoundError as exc:
+                raise AssetPlatformError(f"downloaded skill file is missing: {name}") from exc
+            if actual != checksum:
+                raise AssetPlatformError(f"downloaded skill file sha256 mismatch: {name}")
             destination.chmod(0o755 if destination.suffix in {".sh", ".bash"} else 0o644)
-        if local_files(staged) != expected:
-            raise ValueError("downloaded skill tree differs from file manifest")
+        with platform_response():
+            if local_files(staged) != expected:
+                raise AssetPlatformError("downloaded skill tree differs from file manifest")
         for directory, _, _ in os.walk(staged):
             Path(directory).chmod(0o755)
 

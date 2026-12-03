@@ -8,11 +8,82 @@ import { applyPermissions, visibleSkill, workspaceInstructions } from "./dist/pe
 import plugin from "./dist/index.mjs"
 import { Schema } from "effect"
 import { Config } from "@opencode/schema/config"
-import { createHash } from "node:crypto"
+import { createHash, createCipheriv, randomBytes } from "node:crypto"
 
 test("deployed model configuration uses only native V2 fields",()=>{
   const config=JSON.parse(fs.readFileSync(new URL("../config/opencode/web-test/config/opencode-server.json",import.meta.url),"utf8"))
   Schema.decodeUnknownSync(Config.Info)(config,{onExcessProperty:"error"})
+  assert.ok(config.skills.includes(".agents/skills"))
+})
+
+test("request routes preserve credentials across queued inputs and child prompts",async t=>{
+  const {root,workspace}=fixture(t), hooks={}, registrations=[]
+  const savedEnv={...process.env},savedFetch=globalThis.fetch
+  t.after(()=>{process.env=savedEnv;globalThis.fetch=savedFetch})
+  const state=path.join(root,"state"), secrets=path.join(state,"request-models"), key=randomBytes(32)
+  fs.mkdirSync(secrets,{recursive:true});fs.writeFileSync(path.join(secrets,".key"),key)
+  const permissions=path.join(root,"permissions.yaml");fs.writeFileSync(permissions,"{}")
+  process.env.MANAGED_BUCKET=JSON.stringify({behavior:"pool",frontend_id:"web",bucket_id:"b",permissions_file:permissions,
+    common_root:path.join(root,"common"),workspace_root:path.join(root,"users"),state_root:state,
+    opencode:{port:4096,config_file:path.join(root,"model.json"),plugin_dir:path.join(root,"plugin"),context_root:path.join(root,"context")},
+    sandbox:{},limits:{file_bytes:1000,spool_bytes:10000}})
+  let input
+  function select(id,provider) {
+    const reference=createHash("sha256").update(id).digest("hex")
+    const model={provider,baseURL:"https://"+id+".example/v1",apiKey:id+"-secret",model:id+"-model",contextWindow:32768,maxOutputTokens:8192}
+    const nonce=randomBytes(12),cipher=createCipheriv("aes-256-gcm",key,nonce)
+    cipher.setAAD(Buffer.from(reference))
+    const ciphertext=Buffer.concat([cipher.update(JSON.stringify(model)),cipher.final()])
+    fs.writeFileSync(path.join(secrets,reference+".json"),JSON.stringify({version:1,nonce:nonce.toString("base64"),
+      ciphertext:ciphertext.toString("base64"),tag:cipher.getAuthTag().toString("base64")}))
+    input={request_id:id,deadline_at:Date.now()/1000+60,model_config_ref:reference}
+    return reference
+  }
+  globalThis.fetch=async()=>new Response(JSON.stringify({data:[{id:"input",type:"user",metadata:{managed:input}}],cursor:{}}))
+  const ctx={location:{directory:workspace},
+    session:{get:async({sessionID})=>({id:sessionID,...(sessionID==="child"?{parentID:"root"}:{}),
+      location:{directory:workspace},metadata:{managed:{frontend_id:"web",user_id:"alice",identity_id:"identity"}}}),
+      hook:async(name,fn)=>{const previous=hooks[name];hooks[name]=async event=>{await previous?.(event);await fn(event)}}},
+    model:{transform:async fn=>{fn({update:(provider,id,change)=>{const model={};change(model);registrations.push({provider,id,...model})}})}},
+    permission:{hook:async()=>{}},skill:{transform:async fn=>fn({list:()=>[]})},
+    tool:{hook:async()=>{},transform:async fn=>fn({list:()=>[],add:()=>{}})}}
+  await plugin.setup(ctx)
+  const first=select("first","openai-compatible")
+  const primary={sessionID:"root",kind:"primary",model:{providerID:"default",id:"default-model"}}
+  await hooks["experimental.model.resolve"](primary)
+  const child={sessionID:"child",metadata:{}}
+  await hooks.prompt(child)
+  assert.equal(child.metadata.managed.model_config_ref,first)
+  assert.equal(child.metadata.managed.request_id,"first")
+  select("second","anthropic")
+  for(const kind of ["primary","compaction","title","generate"]){
+    const second={sessionID:"root",kind,model:{providerID:"default",id:"default-model"}}
+    await hooks["experimental.model.resolve"](second)
+    await hooks["model.request"](second)
+    assert.equal(second.baseURL,"https://second.example/v1")
+    const http={...second,request:new Request(second.baseURL,{headers:{authorization:"Bearer frontend-key","x-private-header":"frontend-secret","content-type":"application/json","anthropic-version":"2023-06-01"}})}
+    await hooks["http.request"](http)
+    assert.equal(http.request.headers.get("x-api-key"),"second-secret")
+    assert.equal(http.request.headers.get("authorization"),null)
+    assert.equal(http.request.headers.get("x-private-header"),null)
+    assert.equal(http.request.headers.get("anthropic-version"),"2023-06-01")
+  }
+  // Completion/retry of an earlier call retains the configuration resolved for it.
+  await hooks["model.request"](primary)
+  assert.equal(primary.headers.authorization,"Bearer first-secret")
+  assert.equal(primary.baseURL,"https://first.example/v1")
+  assert.equal(registrations.length,2)
+  assert.ok(!JSON.stringify(registrations).includes("-secret"))
+  input={request_id:"default",deadline_at:Date.now()/1000+60}
+  const defaults={sessionID:"root",kind:"primary",model:{providerID:"default",id:"default-model"},headers:{authorization:"default-key"}}
+  const before=structuredClone(defaults)
+  await hooks["experimental.model.resolve"](defaults);await hooks["model.request"](defaults)
+  assert.deepEqual(defaults,before)
+  input={...input,model_config_ref:first}
+  await assert.rejects(hooks["experimental.model.resolve"]({...defaults}),/reference mismatch/)
+  input.request_id="first"
+  fs.writeFileSync(path.join(secrets,first+".json"),"{}");
+  await assert.rejects(hooks["experimental.model.resolve"]({...defaults}),/missing or unreadable/)
 })
 
 function fixture(t) {

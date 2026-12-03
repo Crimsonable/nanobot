@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from pydantic import ConfigDict, Field, StrictBool, field_validator
 
 from agent_backend.models import Attachment, StrictModel
+from agent_backend.request_model import RequestModel
 
 
 class Inbound(StrictModel):
@@ -17,15 +18,23 @@ class Inbound(StrictModel):
     `"default"` so legacy callers that omit or pad the field keep working.
     """
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", serialize_by_alias=True)
     user_id: str
     chat_id: str = "default"
     content: str = Field(max_length=200_000)
     attachments: list[str | dict[str, Any]] = Field(default_factory=list, max_length=32)
     metadata: dict[str, Any] = Field(default_factory=dict)
     request_id: str | None = None
+    model_override: RequestModel | None = Field(default=None, alias="model_config", repr=False,
+                                               exclude_if=lambda value: value is None)
     # Omit false on the internal wire to preserve pre-stream request fingerprints.
     stream: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+
+    def wire(self, **kwargs) -> dict:
+        payload = self.model_dump(**kwargs)
+        if self.model_override is not None:
+            payload["model_config"] = self.model_override.wire()
+        return payload
 
     @field_validator("chat_id", mode="before")
     @classmethod

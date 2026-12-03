@@ -13,7 +13,8 @@
   "lsp": {},
   "formatter": {},
   "skills": [
-    "/mnt/common/web-test/app/skills"
+    "/mnt/common/web-test/app/skills",
+    ".agents/skills"
   ],
   "model": "intranet/your-model",
   "providers": {

@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { configuration, scopeFor } from "./policy.js"
 import { publication } from "./publication.js"
+import { requestModels } from "./request-model.js"
 import * as path from "node:path"
 import * as fs from "node:fs"
 import { applyPermissions, visibleSkill, workspaceInstructions } from "./permissions.js"
@@ -41,6 +42,7 @@ export default {
   async setup(ctx) {
     const directory = ctx.location.directory
     const config = configuration()
+    await requestModels(ctx, config)
     const publicRoot = path.join(config.common_root, config.frontend_id, "app")
 
     if (config.behavior === "pool") await ctx.skill.transform(editor => {
@@ -54,7 +56,8 @@ export default {
       const scope = await scopeFor(ctx, config, info.parentID)
       // Native subagent prompts carry the caller's request context, including
       // follow-ups to an existing child. This metadata is never model text.
-      event.metadata = {...event.metadata, managed: {request_id: scope.request_id, deadline_at: scope.deadline_at}}
+      event.metadata = {...event.metadata, managed: {request_id: scope.request_id, deadline_at: scope.deadline_at,
+        ...(scope.model_config_ref ? {model_config_ref: scope.model_config_ref} : {})}}
     })
     for (const hook of ["context", "compaction", "generate"] as const) {
       await ctx.session.hook(hook, async event => {

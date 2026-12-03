@@ -6,19 +6,20 @@ WORKDIR /mnt/source
 # Business source is mounted read-only from opencode-source-pvc at deployment.
 RUN apt-get update && apt-get install -y --no-install-recommends util-linux libcap2 libselinux1 ca-certificates fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements-toolchain.lock /opt/build/toolchain.lock
-COPY vendor/wheels /opt/build/wheels
-RUN pip install --no-index --find-links=/opt/build/wheels --require-hashes -r /opt/build/toolchain.lock \
-    && rm -rf /opt/build
+RUN --mount=type=bind,source=requirements-toolchain.lock,target=/opt/build/toolchain.lock \
+    --mount=type=bind,source=vendor/wheels,target=/opt/build/wheels \
+    pip install --no-cache-dir --no-compile --no-index --find-links=/opt/build/wheels \
+      --require-hashes -r /opt/build/toolchain.lock
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/toolchain/browsers
-RUN python -m playwright install --with-deps chromium
+RUN python -m playwright install --with-deps chromium \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /root/.cache /tmp/*
 # Install after other dependency steps so they cannot upgrade bubblewrap.
-COPY vendor/bubblewrap_0.11.0-2+deb13u1_amd64.deb /tmp/bubblewrap.deb
-RUN echo '7a541ad9d12b23db7082ed3bf1f6d5253f23439cdfa7c28b4e022d0a602a19d6  /tmp/bubblewrap.deb' | sha256sum -c - \
-    && dpkg -i /tmp/bubblewrap.deb \
+RUN --mount=type=bind,source=vendor/bubblewrap_0.11.0-2+deb13u1_amd64.deb,target=/opt/build/bubblewrap.deb \
+    echo '7a541ad9d12b23db7082ed3bf1f6d5253f23439cdfa7c28b4e022d0a602a19d6  /opt/build/bubblewrap.deb' | sha256sum -c - \
+    && dpkg -i /opt/build/bubblewrap.deb \
     && apt-mark hold bubblewrap \
-    && test "$(dpkg-query -W -f='${Version}' bubblewrap)" = '0.11.0-2+deb13u1' \
-    && rm /tmp/bubblewrap.deb
+    && test "$(dpkg-query -W -f='${Version}' bubblewrap)" = '0.11.0-2+deb13u1'
 # OpenCode executable and the runtime plugin are mounted from server directories.
 RUN mkdir -p /opt/runtime-context /opt/opencode /data \
     && useradd --uid 10001 --create-home agent && chown agent:agent /data

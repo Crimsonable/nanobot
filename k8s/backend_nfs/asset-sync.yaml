@@ -40,15 +40,25 @@ spec:
             runAsNonRoot: true
           containers:
           - name: asset-sync
-            image: agent-asset-sync:0.1.0
+            image: agent-container-up:opencode-2.3.2
             imagePullPolicy: IfNotPresent
+            workingDir: /mnt/source
             args:
+            - python
+            - -m
+            - asset_sync
             - --frontends
             - /mnt/common/frontends.json
+            env:
+            - name: HOME
+              value: /tmp
             envFrom:
             - secretRef:
                 name: zhicheng-asset-sync
             volumeMounts:
+            - name: source
+              mountPath: /mnt/source
+              readOnly: true
             - name: common
               mountPath: /mnt/common
             - name: tmp
@@ -67,6 +77,10 @@ spec:
                 drop:
                 - ALL
           volumes:
+          - name: source
+            persistentVolumeClaim:
+              claimName: opencode-formal-source-pvc
+              readOnly: true
           - name: common
             hostPath:
               path: /data/mnt/opencode-sv-formal/common

@@ -111,7 +111,7 @@ export async function scopeFor(ctx: any, config: any, sessionID: string, message
     if (input.deadline_at * 1000 <= Date.now()) throw new Error("Request deadline expired")
     return {version:1, behavior:"individual", owner, root_session:info.id, request_id:input.request_id,
       workspace:directory, policy:policyFor(config.permissions_file, owner.frontend_id, owner.user_id, "individual", config.mounts ?? []),
-      deadline_at:input.deadline_at,
+      deadline_at:input.deadline_at, model_config_ref:input.model_config_ref,
       file_bytes:config.limits.file_bytes, spool_bytes:config.limits.spool_bytes}
   }
   const policy = policyFor(config.permissions_file, owner.frontend_id, owner.user_id)
@@ -133,6 +133,6 @@ export async function scopeFor(ctx: any, config: any, sessionID: string, message
   fs.mkdirSync(path.dirname(lock), {recursive: true})
   return {version: 1, behavior:"pool", owner, root_session: info.id, request_id: input.request_id,
     workspace: directory, policy, public_roots: publicRoots, private_files: privateFiles,
-    sandbox: config.sandbox, deadline_at: input.deadline_at, lock_path: lock,
+    sandbox: config.sandbox, deadline_at: input.deadline_at, model_config_ref:input.model_config_ref, lock_path: lock,
     file_bytes: config.limits.file_bytes, spool_bytes: config.limits.spool_bytes}
 }

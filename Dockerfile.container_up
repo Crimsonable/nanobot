@@ -2,11 +2,11 @@ ARG BASE_IMAGE=python:3.12-slim
 FROM ${BASE_IMAGE}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /mnt/source
-# Business source is mounted read-only from opencode-source-pvc at deployment.
-COPY requirements-backend.lock /opt/build/requirements.lock
-COPY vendor/wheels /opt/build/wheels
-RUN pip install --no-index --find-links=/opt/build/wheels --require-hashes -r /opt/build/requirements.lock \
-    && rm -rf /opt/build
+# Shared runtime for Gateway, CU and asset-sync; source is mounted at /mnt/source.
+RUN --mount=type=bind,source=requirements-backend.lock,target=/opt/build/requirements.lock \
+    --mount=type=bind,source=vendor/wheels,target=/opt/build/wheels \
+    pip install --no-cache-dir --no-compile --no-index --find-links=/opt/build/wheels \
+      --require-hashes -r /opt/build/requirements.lock
 RUN useradd --uid 10001 --create-home agent && mkdir /data && chown agent:agent /data
 USER 0:0
 EXPOSE 8000 8001

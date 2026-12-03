@@ -13,6 +13,7 @@ from agent_backend.config import ControlConfig
 from agent_backend.ingress import Inbound
 from agent_backend.journal import Journal
 from agent_backend.models import ExecutionStatus, Identity, Submit, digest, session_key, uid
+from agent_backend.request_model import RequestModelStore, protect_model_validation
 from agent_backend.session_history import SessionBusyError
 from container_up.bucket_manager import BucketMissingError
 from container_up.bucket_scheduler import BucketScheduler
@@ -25,6 +26,7 @@ class ControlService:
     def __init__(self, config: ControlConfig):
         self.config = config
         self.db = Journal(config.state_root / "control.sqlite")
+        self.request_models = RequestModelStore(config.state_root)
         self.session_locks: dict[str, asyncio.Lock] = {}
         self.pool = BucketScheduler(config, self.db, self.interrupt_bucket_requests)
         self.sessions = SessionManager(config, self.db, self.pool)
@@ -67,7 +69,7 @@ class ControlService:
         self.require_frontend(frontend_id)
         identity = Identity(frontend_id=frontend_id, user_id=inbound.user_id)
         request_id = inbound.request_id or uid("req_")
-        fingerprint = digest({"identity": identity.model_dump(), "input": inbound.model_dump(
+        fingerprint = digest({"identity": identity.model_dump(), "input": inbound.wire(
             exclude={"request_id"})})
         key = session_key(identity, inbound.chat_id)
         async with self.session_locks.setdefault(key, asyncio.Lock()):
@@ -97,6 +99,8 @@ class ControlService:
                             continue
                         submit.deadline_at = time.time() + self.config.limits.request_seconds
                         await self.pool.ready(bucket_id)
+                        if inbound.model_override:
+                            submit.model_config_ref = self.request_models.save(request_id, inbound.model_override)
                         row = self.register(submit, binding, fingerprint)
                         try:
                             await self.admit(row)
@@ -146,13 +150,21 @@ class ControlService:
             self.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
             return
         client = await self.pool.client(row["bucket_id"])
+        metadata = {"request_id": submit.request_id, "deadline_at": submit.deadline_at}
+        if submit.model_config_ref:
+            # The scheduler-issued bucket uses the same shared state subtree as
+            # FrontendConfig.bucket_config, also mounted by individual pods.
+            state_root = (self.config.bucket_for(submit.identity.frontend_id).state_root
+                          / submit.identity.frontend_id / row["bucket_id"])
+            reference = RequestModelStore(state_root).save(submit.request_id,
+                self.request_models.load(submit.model_config_ref))
+            metadata["model_config_ref"] = reference
         text = submit.content
         if submit.attachments:
             text += "\n\nAttachments:\n" + "\n".join(
                 f"{a.filename} ({a.content_type}): {a.url or a.path}" +
                 (" (requires authorized access)" if a.requires_auth else "") for a in submit.attachments)
-        await client.submit(row["native"], text, {"request_id": submit.request_id,
-            "deadline_at": submit.deadline_at})
+        await client.submit(row["native"], text, metadata)
         self.db.put("request", row["request_id"], {**self.db.get("request", row["request_id"]),
                     "admitted": True, "status": "accepted"})
 
@@ -215,6 +227,7 @@ def create_app(config: ControlConfig) -> FastAPI:
             service.db.close()
 
     app = FastAPI(title="Agent bucket control", lifespan=lifespan)
+    protect_model_validation(app)
     app.state.service = service
 
     @app.exception_handler(ValueError)

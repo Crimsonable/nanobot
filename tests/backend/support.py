@@ -23,6 +23,8 @@ class FakeNative:
             return httpx.Response(
                 200, json={"data": list(reversed(self.history.get(sid, []))), "cursor": {}}
             )
+        if request.url.path == f"/api/session/{sid}" and sid in self.sessions:
+            return httpx.Response(200, json={"data": self.sessions[sid]})
         return httpx.Response(404)
 
     async def session(self, sid):
@@ -40,7 +42,6 @@ class FakeNative:
                 "id": sid,
                 "location": {"directory": str(directory)},
                 "metadata": {"managed": owner},
-                "title": "Managed conversation",
                 "permissions": [{"action": "*", "resource": "*", "effect": "allow"}],
             }
             self.history[sid] = []
@@ -101,8 +102,10 @@ class FakeNative:
         self.sessions.pop(sid, None)
         self.history.pop(sid, None)
 
-    def answer(self, row, text="done", *, idle=True, error=None):
+    def answer(self, row, text="done", *, idle=True, error=None, title="Generated conversation title"):
         sid, mid = row["native"]["session_id"], row["native"]["message_id"]
+        if title is not None:
+            self.sessions[sid].setdefault("title", title)
         self.history[sid].append(
             {
                 "id": mid + "answer",

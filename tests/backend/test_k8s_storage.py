@@ -34,7 +34,6 @@ def test_all_services_use_one_source_mount_and_shared_opencode_binary():
         "k8s/opencode/backend.yaml",
         "k8s/opencode/engineering-scene-mcp.yaml",
         "k8s/opencode/hazard-expert-mcp.yaml",
-        "k8s/opencode/web-server.yaml",
     ]:
         workloads.extend(
             d
@@ -70,14 +69,13 @@ def test_all_services_use_one_source_mount_and_shared_opencode_binary():
     mounts = runtime["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
     assert any(m["mountPath"] == "/opt/opencode" and m["readOnly"] for m in mounts)
     assert config.bucket.opencode.plugin_dir == Path("/mnt/source/opencode_plugin")
-    for name in ["Dockerfile.container_up", "Dockerfile.opencode", "Dockerfile.web_server"]:
+    for name in ["Dockerfile.container_up", "Dockerfile.opencode"]:
         docker = (ROOT / name).read_text(encoding="utf-8")
         assert not any(
             line.startswith(
                 (
                     "COPY agent_backend ",
                     "COPY container_up ",
-                    "COPY web_server ",
                     "COPY public ",
                 )
             )
@@ -106,7 +104,7 @@ def test_all_services_use_one_source_mount_and_shared_opencode_binary():
         (ROOT / "config/opencode/web-test/config/opencode-server.json").read_text(encoding="utf-8")
     )
     assert native["update"] == "disable"
-    assert native["skills"] == ["/mnt/common/web-test/app/skills"]
+    assert native["skills"] == ["/mnt/common/web-test/app/skills", ".agents/skills"]
     assert "COPY --chown=mcp:mcp hazard_expert_mcp" not in (
         ROOT / "hazard_expert_mcp/Dockerfile"
     ).read_text(encoding="utf-8")

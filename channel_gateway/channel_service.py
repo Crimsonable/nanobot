@@ -44,6 +44,8 @@ class ChannelService:
                     "user_id": identity["user_id"], "request_id": result.request_id}
         if result.usage:
             metadata["usage"] = result.usage.model_dump()
+        if self.config.frontends[identity["frontend_id"]].provider == "web":
+            metadata["session_title"] = record.get("session_title")
         content = result.content
         attachments = [a.model_dump(mode="json") for a in result.attachments]
         await self.parsers[identity["frontend_id"]].post_message(payload={

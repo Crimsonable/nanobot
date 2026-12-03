@@ -212,7 +212,10 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
         text = str(body["messages"][users[-1]]["content"])
         results = [m for m in body["messages"][users[-1] + 1 :] if m["role"] == "tool"]
         name = args = None
-        if text.startswith("You are a subagent") or text == "CHILD_WORK":
+        title_request = text.startswith("Here is the first message of the conversation:")
+        if title_request:
+            pass
+        elif text.startswith("You are a subagent") or text == "CHILD_WORK":
             if not results:
                 name, args = (
                     "shell",
@@ -269,7 +272,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
                 ]
             }
             if name
-            else {"content": "answer:" + text}
+            else {"content": "Generated integration title" if title_request else "answer:" + text}
         )
 
         async def stream():
@@ -339,6 +342,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
 
             report = await submit("report", "REPORT")
             assert report["status"] == "completed", report
+            assert report["session_title"] == "Generated integration title", report
             assert uploaded == [b"report"]
             assert len(report["attachments"]) == 1
             count = len(calls)

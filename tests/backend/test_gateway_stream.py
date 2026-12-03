@@ -28,6 +28,9 @@ async def test_sse_replay_preserves_web_contract_and_validates_cursor(system):
             next(line[6:] for line in final.splitlines() if line.startswith("data: "))
         )
         assert value["content"] == "done"
+        assert value["session_title"] == "Generated conversation title"
+        title = next(c for c in chunks if "event: gateway.session" in c)
+        assert '"session_title":"Generated conversation title"' in title
         resumed = await client.post(
             "/inbound-sync/web", json=row["input"], headers={"Last-Event-ID": str(seq)}
         )
@@ -63,7 +66,7 @@ async def test_two_subscribers_disconnect_independently_without_cancel(system):
     await asyncio.gather(a, return_exceptions=True)
     await first.aclose()
     await answer(system)
-    assert "opencode.event" in await b
+    assert "gateway.session" in await b
     await second.aclose()
     assert not gw.streams.listeners and not cu.db.get("request", "r").get("cancel_requested")
 
@@ -84,4 +87,5 @@ async def test_stream_timeout_keeps_request_running_and_json_mode_unchanged(syst
         response = await client.post("/inbound-sync/web", json=row["input"])
         assert response.headers["content-type"].startswith("application/json")
         assert response.json()["content"] == "done"
+        assert response.json()["session_title"] == "Generated conversation title"
     assert gw.streams.last_seq("r") == 0

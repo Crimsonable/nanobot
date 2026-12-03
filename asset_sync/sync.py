@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agent_backend.common import frontend_segment
 from asset_sync.config import Assets
+from asset_sync.errors import AssetPlatformError
 from asset_sync.mcp import update_servers
 from asset_sync.skills import sync_skill
 from asset_sync.source import Source
@@ -51,6 +52,8 @@ def _sync_mcp(frontend_id: str, assets: Assets, path: Path, source: Source,
     for spec in assets.mcp:
         try:
             desired[spec.name] = source.mcp_server(spec)
+        except AssetPlatformError as exc:
+            log(f"{frontend_id} mcp {spec.name}: warning: platform asset skipped: {exc}")
         except Exception as exc:
             ok = False
             log(f"{frontend_id} mcp {spec.name}: error: {exc}")
@@ -84,6 +87,8 @@ def sync_frontend(frontend_id: str, assets: Assets, common_root: Path, source: S
                 if changed:
                     status = "would update" if dry_run else "updated"
                 log(f"{frontend_id} skill {spec.target_name}: {status}")
+            except AssetPlatformError as exc:
+                log(f"{frontend_id} skill {spec.target_name}: warning: platform asset skipped: {exc}")
             except Exception as exc:
                 ok = False
                 log(f"{frontend_id} skill {spec.target_name}: error: {exc}")

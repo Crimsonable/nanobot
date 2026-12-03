@@ -40,7 +40,7 @@ class OpenCode:
             if exc.response.status_code != 404:
                 raise
             info = (await self.call("POST", "/api/session", json={"id": session_id,
-                "location": {"directory": str(directory)}, "title": "Managed conversation",
+                "location": {"directory": str(directory)},
                 "metadata": {"managed": owner},
                 # The plugin evaluates the mounted policy for each tool invocation.
                 "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}))["data"]

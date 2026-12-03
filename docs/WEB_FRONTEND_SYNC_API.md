@@ -65,6 +65,7 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
   "user_id": "web-demo-1",
   "chat_id": "web-chat-1",
   "bucket_id": "opencode-bucket-012345abcdef",
+  "session_title": "分析附件并生成报告",
   "identity_id": "<后端生成的身份哈希>",
   "content": "附件分析完成。",
   "attachments": [],
@@ -85,6 +86,7 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 | `frontend_id` | `string` | 本次请求所属的渠道标识 |
 | `user_id` | `string` | 本次请求所属的用户标识 |
 | `chat_id` | `string` | 本次请求所属的会话标识，缺省时为 `default` |
+| `session_title` | `string / null` | OpenCode 生成的主会话标题；尚未生成或暂时无法读取时为 `null`。不使用子会话标题 |
 | `bucket_id` | `string` | 后端运行容器分组 ID，供排查使用，尚未分配时可能为空；不是 MinIO 存储桶名称 |
 | `identity_id` | `string` | 后端根据 `frontend_id + user_id` 生成的身份哈希，前端无需生成 |
 | `content` | `string` | AI 最终回复文本，纯附件回复时可能为空；结果尚未到达时没有此字段 |
@@ -106,6 +108,8 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 | `cache_write_tokens` | `integer` | 写入缓存的 token 数，默认 0 |
 
 HTTP 200 只表示接口正常返回，前端仍须检查 `status`。例如 `status` 为 `failed` 时展示 `error`，不能按执行成功处理。
+
+创建新会话时不指定标题，由 OpenCode 根据用户消息异步生成。Gateway 从原生主会话快照读取标题，不依赖可能错过的创建或重命名事件。正文完成后，若标题仍未生成，最多额外等待 5 秒（不超过请求截止时间）；标题生成失败不会使正文回复失败。若最终 `session_title` 为 `null`，后续调用查询接口会尝试补取迟到的标题；原生会话暂时不可访问时仍返回已保存的回复。已有会话保留原来的标题。
 
 ## 2. 超时与查询请求
 
@@ -291,7 +295,7 @@ AI 生成文件由 `publish_attachment` 由插件直接调用 Gateway，Gateway 
 
 `user_id` 是用户标识，`chat_id` 是业务会话标识，`request_id` 是单条消息编号。OpenCode 内部 `session_id` 由后端维护，前端不需要填写；详见 [日志与 ID 约定](SESSION_LOGGING.md)。
 
-异步接口 `POST /inbound/{frontend_id}` 立即返回请求状态，最终通过渠道/回调发送回复；同步与异步调用不能共用同一 `request_id`。可选 `web_server` 的 `/inbound` 是异步代理，同步请求直接调用 Gateway。同步模式无需业务回调；异步接入的 `send_msg_url` 用于指定回复回调地址。
+异步接口 `POST /inbound/{frontend_id}` 立即返回请求状态，最终通过渠道/回调发送回复；同步与异步调用不能共用同一 `request_id`。同步与异步请求均直接调用 Gateway。同步模式无需业务回调；异步接入的 `send_msg_url` 用于指定回复回调地址。
 
 附件链路说明见 [附件协议](ATTACHMENT_UPLOAD_API.md)。
 
@@ -326,6 +330,7 @@ X-Accel-Buffering: no
 | `event` | `data` | 行为 |
 | --- | --- | --- |
 | `gateway.start` | `version: 1`、`request_id`、`frontend_id`、`user_id`、`chat_id` | 本请求事件日志的第一条；不表示模型已开始执行 |
+| `gateway.session` | `request_id`、`frontend_id`、`user_id`、`chat_id`、`session_title` | 读到主会话标题或标题变化时发送，前端据此更新会话名称；同一标题不重复发送 |
 | `opencode.event` | OpenCode 1.x 协议事件对象，包含 `id`、`type`、`properties` | Gateway 将后端 2.x 事件转换成旧协议，不额外套业务包装 |
 | `gateway.result` | 第 1 节定义的完整同步响应对象 | 最后一条持久化事件，`status` 为 `completed/failed/cancelled`，发送后关闭流 |
 | `gateway.error` | `request_id`、`code`、`message` | 本次订阅失败，发送后关闭流；没有 `id`，不进入持久化事件序列，不代表执行已终止 |
@@ -346,12 +351,18 @@ event: opencode.event
 data: {"type":"message.part.delta","properties":{"sessionID":"ses_1","messageID":"msg_1","partID":"part_1","field":"text","delta":"分析完成。"}}
 
 id: 4
+event: gateway.session
+data: {"request_id":"web-stream-001","frontend_id":"web-test","user_id":"web-demo-1","chat_id":"web-chat-1","session_title":"分析附件并生成报告"}
+
+id: 5
 event: gateway.result
-data: {"request_id":"web-stream-001","status":"completed","content":"分析完成。","attachments":[],"error":null,"partial":false,"usage":null}
+data: {"request_id":"web-stream-001","status":"completed","session_title":"分析附件并生成报告","content":"分析完成。","attachments":[],"error":null,"partial":false,"usage":null}
 
 ```
 
 `gateway.result.content` 是最终快照，不能追加到已经流式显示的正文，否则会重复显示。不发送 `[DONE]`。未收到 `gateway.result` 就断开连接，不代表请求成功完成。客户端若已保存终态事件的序号，重连可以收到空的 SSE 响应并立即结束。
+
+`gateway.session` 可出现在正文事件之前或之后，`gateway.result.session_title` 包含结束时已读到的标题。终态后生成的标题通过查询接口补取，不追加到已结束的 SSE 日志；重放保留原始事件内容。
 
 ### 7.2 原生事件范围
 

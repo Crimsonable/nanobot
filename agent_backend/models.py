@@ -68,6 +68,8 @@ class Submit(StrictModel):
     metadata: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
     deadline_at: float
     session_id: str | None = None
+    model_config_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
+                                        exclude_if=lambda value: value is None)
     stream: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     @property
     def session_key(self) -> str:

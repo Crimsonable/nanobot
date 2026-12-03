@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 
 import httpx
@@ -19,6 +20,7 @@ from channel_gateway.native_reply import accumulate, result_for, snapshot_events
 from channel_gateway.session_logger import SessionLogger
 
 log = logging.getLogger(__name__)
+TITLE_WAIT_SECONDS = 5.0
 
 
 class NativeGateway:
@@ -69,6 +71,35 @@ class NativeGateway:
                 log.warning("native live stream reconnecting bucket_id=%s", bucket_id)
             await asyncio.sleep(1)
 
+    def remember_title(self, request_id, info):
+        title = info.get("title")
+        if not isinstance(title, str) or not title.strip():
+            return
+        row = self.db.get("request", request_id)
+        if row.get("session_title") == title:
+            return
+        with self.db.transaction():
+            self.db.put("request", request_id, {**row, "session_title": title})
+            if row["input"].get("stream") and not row.get("result"):
+                self.service.streams.append(request_id, "gateway.session", {
+                    "request_id": request_id, **row["submit"]["identity"],
+                    "chat_id": row["chat_id"], "session_title": title})
+
+    async def refresh_title(self, row):
+        """Recover a late title on query without opening another live SSE stream."""
+        if not row.get("native") or row.get("session_title"):
+            return
+        async with asyncio.timeout(2):
+            bucket = await self.service.control.bucket(row["bucket_id"])
+            if not bucket or not bucket.get("opencode"):
+                return
+            native = OpenCode(bucket["opencode"])
+            try:
+                info = await native.session(row["native"]["session_id"])
+                self.remember_title(row["request_id"], info)
+            finally:
+                await native.close()
+
     def ingest(self, row, state, session_id, event):
         key = digest([row["bucket_id"], row["request_id"], event["id"]])
         if self.db.seen("native", key):
@@ -104,6 +135,10 @@ class NativeGateway:
     async def replay(self, row, connection):
         native, client = row["native"], connection["http"]
         state = self.db.get("native_reply", row["request_id"]) or {}
+        # Titles are generated independently of the reply and may precede the
+        # first assistant event. Read the root snapshot outside message filters.
+        tree = await connection["native"].tree(native["session_id"])
+        self.remember_title(row["request_id"], tree[0])
         history = await messages(client, native["session_id"], message_id=native["message_id"])
         if not history:
             return state
@@ -112,7 +147,6 @@ class NativeGateway:
         has_next = boundary < len(history)
         history = history[:boundary]
         start = next((m["time"]["created"] for m in history if m["type"] == "assistant"), history[0]["time"]["created"])
-        tree = await connection["native"].tree(native["session_id"])
         sessions = [info["id"] for info in tree]
         state["sessions"] = sessions
         state["settled"] = has_next or (history[-1]["type"] == "idle" and await connection["native"].idle(tree))
@@ -198,6 +232,16 @@ class NativeGateway:
                 "interrupted": "cancelled"}[outcome["outcome"]],
                 "error": error.get("message", str(error)) if isinstance(error, dict) else error}
         if terminal:
+            if (terminal["status"] == "completed" and row.get("native") and not missing
+                    and not self.db.get("request", request_id).get("session_title")):
+                # Give asynchronous naming a bounded grace period; a disabled or
+                # failing title model must not prevent delivery of a valid reply.
+                now = time.time()
+                until = state.setdefault("title_wait_until", min(
+                    now + TITLE_WAIT_SECONDS, row["submit"]["deadline_at"] - 1))
+                self.db.put("native_reply", request_id, state)
+                if now < until:
+                    return False
             attachments = self.service.artifacts.attachments(request_id)
             if row["input"]["content"].strip().lower() == "/cancel" and terminal["status"] == "completed":
                 result = Result(**terminal, content="停止请求已处理。")

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from agent_backend.config import load_frontends
+from asset_sync.errors import AssetPlatformError
 from asset_sync.source import ZhichengSource
 from asset_sync.sync import checked_path, sync_frontend
 
@@ -69,6 +70,10 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as exc:
                 failures += 1
                 print(f"{frontend_id}: error: {exc}", file=sys.stderr)
+    except AssetPlatformError as exc:
+        print(f"asset discovery: warning: platform unavailable or invalid; sync skipped: {exc}",
+              file=sys.stderr)
+        return 0
     except Exception as exc:
         print(f"asset discovery: error: {exc}", file=sys.stderr)
         return 1

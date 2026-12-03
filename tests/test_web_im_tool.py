@@ -44,7 +44,7 @@ async def test_web_im_parser_posts_normalized_outbound_payload(monkeypatch: pyte
 
     parser = WebIMParser(
         frontend_id="web-main",
-        frontend_config={"send_msg_url": "http://web-server:8090/outbound"},
+        frontend_config={"send_msg_url": "https://callback.example.com/outbound"},
     )
 
     result = await parser.post_message(
@@ -59,7 +59,7 @@ async def test_web_im_parser_posts_normalized_outbound_payload(monkeypatch: pyte
     assert result == {"ok": True}
     assert fake_session.calls == [
         (
-            "http://web-server:8090/outbound",
+            "https://callback.example.com/outbound",
             {
                 "frontend_id": "web-main",
                 "user_id": "user-1",
@@ -84,7 +84,7 @@ async def test_web_im_parser_does_not_repeat_uncertain_delivery(monkeypatch) -> 
     fake_session = _FakeSession(responses=[_FakeResponse(status=503, text="unavailable")])
     monkeypatch.setattr(http_state, "_dispatch_session", fake_session)
     parser = WebIMParser(frontend_id="web-main",
-        frontend_config={"send_msg_url": "http://web-server:8090/outbound"})
+        frontend_config={"send_msg_url": "https://callback.example.com/outbound"})
     with pytest.raises(RuntimeError, match="503"):
         await parser.post_message(payload={"chat_id": "chat", "content": "hello",
             "metadata": {"user_id": "alice", "frontend_id": "web-main"}})

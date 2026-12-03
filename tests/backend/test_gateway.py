@@ -74,6 +74,7 @@ async def test_direct_native_reply_and_output_ack(system):
         "frontend_id",
         "user_id",
         "chat_id",
+        "session_title",
         "bucket_id",
         "identity_id",
         "metadata",
@@ -85,6 +86,7 @@ async def test_direct_native_reply_and_output_ack(system):
         "usage",
     }
     assert body["metadata"]["frontend_id"] == "web" and body["metadata"]["provider"] == "web"
+    assert body["session_title"] == "Generated conversation title"
 
 
 @pytest.mark.asyncio

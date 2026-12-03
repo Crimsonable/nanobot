@@ -14,6 +14,7 @@ from agent_backend.config import ControlConfig, GatewaySettings
 from agent_backend.ingress import Inbound
 from agent_backend.journal import Journal
 from agent_backend.models import Identity, Result, digest, uid
+from agent_backend.request_model import RequestModelStore, protect_model_validation
 from channel_gateway.artifact_service import ArtifactService
 from channel_gateway.channel_service import ChannelService
 from channel_gateway.event_stream import RequestStreams
@@ -56,6 +57,7 @@ class GatewayService:
     def __init__(self, config: ControlConfig, settings: GatewaySettings, channels=None, control=None):
         self.config, self.settings = config, settings
         self.db = Journal(settings.state_root / "gateway.sqlite")
+        self.request_models = RequestModelStore(settings.state_root)
         self.streams = RequestStreams(self.db)
         self.channels = channels or ChannelService(config)
         self.artifacts = ArtifactService(config, self.db, self.channels)
@@ -76,22 +78,25 @@ class GatewayService:
         request_id = inbound.request_id or uid("req_")
         inbound = inbound.model_copy(update={"request_id": request_id})
         original = inbound
-        previous_fingerprint = digest({"frontend": frontend_id, "input": original.model_dump(), "sync": sync})
+        previous_fingerprint = digest({"frontend": frontend_id, "input": original.wire(), "sync": sync})
         inbound = inbound.model_copy(update={"metadata": {**inbound.metadata,
             "provider": self.config.frontends[frontend_id].provider, "frontend_id": frontend_id}})
-        fingerprint = digest({"frontend": frontend_id, "input": inbound.model_dump(), "sync": sync})
+        fingerprint = digest({"frontend": frontend_id, "input": inbound.wire(), "sync": sync})
         async with self.locks.setdefault(request_id, asyncio.Lock()):
             row = self.db.get("request", request_id)
             legacy_match = row and row.get("legacy_hash") == digest({
                 "identity": {"frontend_id": frontend_id, "user_id": inbound.user_id},
-                "input": original.model_dump(exclude={"request_id"}), "sync": sync})
+                "input": original.wire(exclude={"request_id"}), "sync": sync})
             if row and row["hash"] not in {fingerprint, previous_fingerprint} and not legacy_match:
                 raise HTTPException(409, "request_id already used for different input")
             if not row:
+                model_ref = self.request_models.save(request_id, inbound.model_override) if inbound.model_override else None
                 row = {"request_id": request_id, "hash": fingerprint, "frontend_id": frontend_id,
-                       "input": inbound.model_dump(), "metadata": inbound.metadata, "chat_id": inbound.chat_id,
+                       "input": inbound.model_dump(exclude={"model_override"}), "metadata": inbound.metadata, "chat_id": inbound.chat_id,
                        "submit": {"identity": {"frontend_id": frontend_id, "user_id": inbound.user_id}},
                        "sync": sync, "status": "queued", "delivery": "pending", "bucket_id": ""}
+                if model_ref:
+                    row["model_config_ref"] = model_ref
                 with self.db.transaction():
                     self.db.put("request", request_id, row)
                     if inbound.stream:
@@ -109,6 +114,8 @@ class GatewayService:
 
     async def dispatch(self, row):
         body = dict(row["input"])
+        if row.get("model_config_ref"):
+            body["model_config"] = self.request_models.load(row["model_config_ref"]).wire()
         from channel_gateway.attachments import attachment_from_content_url
         auto = attachment_from_content_url(body["content"], self.config.frontends[row["frontend_id"]].attachment_url_prefix)
         if auto and not any((a.get("url") if isinstance(a, dict) else a) == auto["url"] for a in body["attachments"]):
@@ -169,6 +176,12 @@ class GatewayService:
             raise HTTPException(404, "request not found")
         if not row.get("result") and row["bucket_id"]:
             self.native.watch(request_id)
+        elif row.get("result") and not row.get("session_title"):
+            try:
+                await self.native.refresh_title(row)
+            except (httpx.HTTPError, HTTPException, TimeoutError):
+                log.debug("session title unavailable request_id=%s", request_id)
+            row = self.db.get("request", request_id)
         return row
 
     async def upload_request(self, frontend, request_id, bucket_id, root_session):
@@ -192,6 +205,7 @@ class GatewayService:
         identity = row["submit"]["identity"]
         return {"request_id": row["request_id"], "status": row["status"], **identity,
                 "chat_id": row["chat_id"], "bucket_id": row["bucket_id"],
+                "session_title": row.get("session_title"),
                 "identity_id": Identity.model_validate(identity).identity_id, "metadata": row["metadata"],
                 "delivery_state": row["delivery"], **(row.get("result") or {})}
 
@@ -256,6 +270,7 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
             service.db.close()
 
     app = FastAPI(title="Channel gateway", lifespan=lifespan)
+    protect_model_validation(app)
     app.state.service = service
 
     @app.exception_handler(ValueError)
