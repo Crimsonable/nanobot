@@ -83,7 +83,7 @@ class BucketScheduler:
     def busy(self, bucket_id: str) -> bool:
         return bool(self.pins.get(bucket_id) or any(
             bucket_id in (m["source"], m["target"]) for m in self.db.records("migration")) or any(
-            r["bucket_id"] == bucket_id and not r.get("output_collected") for r in self.db.records("request")))
+            r["bucket_id"] == bucket_id and not r.get("result") for r in self.db.records("request")))
 
     @contextmanager
     def hold(self, bucket_id: str):
@@ -104,7 +104,7 @@ class BucketScheduler:
             return
         if self.db.get("migration", key):
             return
-        if any(not row.get("output_collected") and
+        if any(not row.get("result") and
                Submit.model_validate(row["submit"]).session_key == key
                for row in self.db.records("request")):
             return

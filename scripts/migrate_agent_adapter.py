@@ -41,8 +41,8 @@ def migrate_control(path, *, apply=False):
     journal = Journal(path)  # Refuse while CU owns the writer lock.
     try:
         requests = journal.records("request")
-        if any(not row.get("output_collected") for row in requests) or journal.records("migration"):
-            raise ValueError("drain and collect all requests and finish session transfers using the old release first")
+        if any(not row.get("result") for row in requests) or journal.records("migration"):
+            raise ValueError("drain all requests and finish session transfers using the old release first")
         if not apply:
             return
         backup = path.with_suffix(path.suffix + ".before-adapter")

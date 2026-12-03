@@ -19,10 +19,8 @@ from fastapi.responses import StreamingResponse
 from agent_backend.config import BucketConfig, ControlConfig, GatewaySettings
 from agent_backend.models import Attachment, Submit, digest
 from agent_adapter.drivers.opencode.transport import messages
-from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.history import verify_history
 from channel_gateway.server import create_app as gateway_app
-from container_up.bucket_manager import environment
 from container_up.server import create_app
 
 
@@ -382,7 +380,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             assert not (workspace / "survived").exists()
             assert not service.db.records("opencode_event")
             async with asyncio.timeout(10):
-                while not service.db.get("request", "delegate-again").get("output_collected"):
+                while not service.db.get("request", "delegate-again").get("result"):
                     await asyncio.sleep(0.1)
             original = [await native.export_session(info["id"]) for info in await native.tree(sid)]
             second = config.model_copy(deep=True)

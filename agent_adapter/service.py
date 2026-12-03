@@ -45,7 +45,7 @@ class AdapterService:
         row = self.record(rid)
         return RequestSnapshot(request_id=rid, session_id=row["submit"]["session_id"], status=row["status"],
             session_title=row.get("session_title"), result=row.get("result"),
-            last_sequence=self.last_sequence(rid), collected=row.get("collected", False)).model_dump(mode="json")
+            last_sequence=self.last_sequence(rid)).model_dump(mode="json")
 
     def events(self, rid, after):
         self.record(rid)
@@ -74,7 +74,7 @@ class AdapterService:
         return info
 
     def session_pending(self, sid):
-        return any(r["submit"]["session_id"] == sid and not r.get("collected") for r in self.db.records("request"))
+        return any(r["submit"]["session_id"] == sid and not r.get("result") for r in self.db.records("request"))
 
     async def submit(self, rid, request):
         submit = request.submit
@@ -199,13 +199,6 @@ class AdapterService:
         await self.poll(rid)
         return self.snapshot(rid)
 
-    def collected(self, rid):
-        row = self.record(rid)
-        if not row.get("result"):
-            raise ProtocolError("REQUEST_PENDING", "cannot collect an unfinished request")
-        self.db.put("request", rid, {**row, "collected": True})
-        return self.snapshot(rid)
-
     async def refresh_title(self, rid):
         row = self.record(rid)
         if not row.get("session_title"):
@@ -219,11 +212,9 @@ class AdapterService:
 
     async def status(self):
         pending = sum(not r.get("result") for r in self.db.records("request"))
-        uncollected = sum(not r.get("collected") for r in self.db.records("request"))
         busy = await self.driver.busy()
         return {"protocol_version": PROTOCOL_VERSION, "event_profile": EVENT_PROFILE,
-            "busy": bool(pending or uncollected or busy), "pending_requests": pending,
-            "uncollected_requests": uncollected}
+            "busy": bool(pending or busy), "pending_requests": pending}
 
     def desired_resources(self):
         override = self.db.get("configuration", "resources")

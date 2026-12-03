@@ -94,7 +94,7 @@ def create_app(config, token, *, driver=None):
         async with service.session_locks.setdefault(sid, asyncio.Lock()):
             await service.session(sid)
             if service.session_pending(sid):
-                raise ProtocolError("SESSION_BUSY", "session has uncollected requests")
+                raise ProtocolError("SESSION_BUSY", "session has pending requests")
             return await service.driver.export_session(sid)
 
     async def archive_operation(sid, body, operation):
@@ -103,7 +103,7 @@ def create_app(config, token, *, driver=None):
         service.check_scope(SessionSpec(owner=body.archive.owner, workspace=body.workspace))
         async with service.session_locks.setdefault(sid, asyncio.Lock()):
             if service.session_pending(sid):
-                raise ProtocolError("SESSION_BUSY", "session has uncollected requests")
+                raise ProtocolError("SESSION_BUSY", "session has pending requests")
             await getattr(service.driver, operation)(body.archive, body.workspace)
         return {"verified": True, "digest": body.archive.digest}
 
@@ -130,10 +130,6 @@ def create_app(config, token, *, driver=None):
     @app.post("/v1/requests/{rid}/cancel")
     async def cancel(rid: str, body: CancelRequest):
         return await service.cancel(rid, body.expired)
-
-    @app.post("/v1/requests/{rid}/collected")
-    async def collected(rid: str):
-        return service.collected(rid)
 
     @app.get("/v1/requests/{rid}/events")
     async def events(rid: str, after: int = 0):

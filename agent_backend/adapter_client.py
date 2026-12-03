@@ -57,9 +57,6 @@ class AdapterClient:
     async def cancel(self, rid, *, expired=False):
         return await self.call("POST", "/requests/" + segment(rid) + "/cancel", json={"expired": expired})
 
-    async def collected(self, rid):
-        return await self.call("POST", "/requests/" + segment(rid) + "/collected")
-
     async def events(self, rid, after=0):
         value = await self.call("GET", "/requests/" + segment(rid) + "/events", params={"after": after})
         value["events"] = [EventFrame.model_validate(frame).model_dump(mode="json") for frame in value["events"]]

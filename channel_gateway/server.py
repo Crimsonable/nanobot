@@ -8,16 +8,15 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
 
 from agent_backend.config import ControlConfig, GatewaySettings
 from agent_backend.ingress import Inbound
 from agent_backend.journal import Journal
-from agent_backend.models import Identity, Result, digest, uid
-from agent_backend.request_model import RequestModelStore, protect_model_validation
+from agent_backend.models import Identity, Result, uid
+from agent_backend.request_model import protect_model_validation
 from channel_gateway.artifact_service import ArtifactService
 from channel_gateway.channel_service import ChannelService
-from channel_gateway.event_stream import RequestStreams
+from channel_gateway.intake_queue import IntakeQueue
 from channel_gateway.backend import BackendGateway
 from channel_gateway.workspace_jobs import WorkspaceJobs
 from channel_gateway.workspace_routes import install_workspace_routes
@@ -53,25 +52,21 @@ class ControlClient:
     async def bucket(self, bucket_id):
         return await self.call("GET", f"/internal/buckets/{quote(bucket_id, safe='')}")
 
-    async def collected(self, frontend, request_id, result):
-        return await self.call("POST", f"/internal/requests/{quote(frontend, safe='')}/{quote(request_id, safe='')}/collected", json=result)
-
     async def close(self):
         await self.http.aclose()
 
 
 class GatewayService:
+    """Forward calls; retain only the context of currently running responses."""
     def __init__(self, config: ControlConfig, settings: GatewaySettings, channels=None, control=None):
         self.config, self.settings = config, settings
+        # This journal belongs to file operations and upload receipts, not agent requests.
         self.db = Journal(settings.state_root / "gateway.sqlite")
-        self.request_models = RequestModelStore(settings.state_root)
-        self.streams = RequestStreams(self.db)
         self.channels = channels or ChannelService(config)
         self.artifacts = ArtifactService(config, self.db, self.channels)
         self.control = control or ControlClient(settings)
-        self.delivery_ready = asyncio.Event()
-        self.completed: dict[str, asyncio.Event] = {}
-        self.locks: dict[str, asyncio.Lock] = {}
+        self.intake = IntakeQueue(self.forward, settings.queue_capacity, settings.queue_workers)
+        self.tasks = set()
         self.backend = BackendGateway(self)
         self.workspaces = WorkspaceService(self)
         self.workspace_jobs = WorkspaceJobs(self.workspaces)
@@ -80,134 +75,74 @@ class GatewayService:
         if frontend not in self.config.frontends:
             raise HTTPException(404, "frontend is not registered")
 
+    async def forward(self, frontend, body):
+        return await self.control.submit(frontend, body)
+
+    @staticmethod
+    def context(remote):
+        submit = remote["submit"]
+        return {"request_id": remote["request_id"], "frontend_id": submit["identity"]["frontend_id"],
+            "chat_id": submit["chat_id"], "metadata": submit.get("metadata", {}),
+            "bucket_id": remote["bucket_id"], "status": remote["status"], "submit": submit}
+
     async def submit(self, frontend_id, inbound: Inbound, sync=False):
         self.require_frontend(frontend_id)
         if inbound.stream and (not sync or self.config.frontends[frontend_id].provider != "web"):
             raise HTTPException(400, "stream is only supported by the Web inbound-sync endpoint")
-        request_id = inbound.request_id or uid("req_")
-        inbound = inbound.model_copy(update={"request_id": request_id})
-        original = inbound
-        previous_fingerprint = digest({"frontend": frontend_id, "input": original.wire(), "sync": sync})
-        inbound = inbound.model_copy(update={"metadata": {**inbound.metadata,
-            "provider": self.config.frontends[frontend_id].provider, "frontend_id": frontend_id}})
-        fingerprint = digest({"frontend": frontend_id, "input": inbound.wire(), "sync": sync})
-        async with self.locks.setdefault(request_id, asyncio.Lock()):
-            row = self.db.get("request", request_id)
-            legacy_match = row and row.get("legacy_hash") == digest({
-                "identity": {"frontend_id": frontend_id, "user_id": inbound.user_id},
-                "input": original.wire(exclude={"request_id"}), "sync": sync})
-            if row and row["hash"] not in {fingerprint, previous_fingerprint} and not legacy_match:
-                raise HTTPException(409, "request_id already used for different input")
-            if not row:
-                model_ref = self.request_models.save(request_id, inbound.model_override) if inbound.model_override else None
-                row = {"request_id": request_id, "hash": fingerprint, "frontend_id": frontend_id,
-                       "input": inbound.model_dump(exclude={"model_override"}), "metadata": inbound.metadata, "chat_id": inbound.chat_id,
-                       "submit": {"identity": {"frontend_id": frontend_id, "user_id": inbound.user_id}},
-                       "sync": sync, "status": "queued", "delivery": "pending", "bucket_id": ""}
-                if model_ref:
-                    row["model_config_ref"] = model_ref
-                with self.db.transaction():
-                    self.db.put("request", request_id, row)
-                    if inbound.stream:
-                        self.streams.append(request_id, "gateway.start", {
-                            "version": 1, "request_id": request_id, "frontend_id": frontend_id,
-                            "user_id": inbound.user_id, "chat_id": inbound.chat_id})
-            if "rejected" in row:
-                raise HTTPException(409, row["rejected"])
-            if not row["bucket_id"]:
-                try:
-                    await self.dispatch(row)
-                except httpx.HTTPError:
-                    log.warning("submission durable; retrying request_id=%s", request_id)
-            return self.db.get("request", request_id)
-
-    async def dispatch(self, row):
-        body = dict(row["input"])
-        if row.get("model_config_ref"):
-            body["model_config"] = self.request_models.load(row["model_config_ref"]).wire()
+        inbound = inbound.model_copy(update={"request_id": inbound.request_id or uid("req_"),
+            "metadata": {**inbound.metadata, "provider": self.config.frontends[frontend_id].provider,
+                         "frontend_id": frontend_id}})
+        body = inbound.wire()
         from channel_gateway.attachments import attachment_from_content_url
-        auto = attachment_from_content_url(body["content"], self.config.frontends[row["frontend_id"]].attachment_url_prefix)
+        auto = attachment_from_content_url(body["content"], self.config.frontends[frontend_id].attachment_url_prefix)
         if auto and not any((a.get("url") if isinstance(a, dict) else a) == auto["url"] for a in body["attachments"]):
             body["attachments"] = [*body["attachments"], auto]
+        remote = await self.intake.put(frontend_id, body)
+        row = self.context(remote)
+        if not sync:
+            task = asyncio.create_task(self.deliver(row))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+        return row
+
+    async def wait(self, row):
+        async with asyncio.timeout(self.config.limits.request_seconds):
+            while True:
+                result = await self.backend.poll(row)
+                if result is not None:
+                    row.update(status=result.status, result=result.model_dump(mode="json"))
+                    return self.response(row)
+                await asyncio.sleep(0.5)
+
+    async def deliver(self, row):
         try:
-            remote = await self.control.submit(row["frontend_id"], body)
-        except HTTPException as exc:
-            # Definitive rejection: never retry it as an uncertain transport failure.
-            latest = self.db.get("request", row["request_id"])
-            self.db.put("request", row["request_id"], {**latest, "rejected": exc.detail})
-            self.streams.notify(row["request_id"])
-            raise
-        latest = self.db.get("request", row["request_id"])
-        self.db.put("request", row["request_id"], {**latest, "bucket_id": remote["bucket_id"],
-                    "submit": remote["submit"]})
-        await self.forward_cancel(row["request_id"])
-        self.backend.watch(row["request_id"])
-
-    async def forward_cancel(self, request_id):
-        row = self.db.get("request", request_id)
-        if row.get("cancel_requested") and not row.get("cancel_forwarded") and row["bucket_id"] and not row.get("result"):
-            await self.control.cancel(row["frontend_id"], request_id)
-            latest = self.db.get("request", request_id)
-            self.db.put("request", request_id, {**latest, "cancel_forwarded": True})
-
-    async def recover_submissions(self):
-        while True:
-            for row in self.db.records("request"):
-                if "rejected" not in row and (not row.get("result") or not row.get("output_collected")):
-                    try:
-                        async with self.locks.setdefault(row["request_id"], asyncio.Lock()):
-                            latest = self.db.get("request", row["request_id"])
-                            if not latest["bucket_id"]:
-                                await self.dispatch(latest)
-                            else:
-                                await self.forward_cancel(row["request_id"])
-                                self.backend.watch(row["request_id"])
-                    except Exception:
-                        log.warning("gateway submission pending request_id=%s", row["request_id"])
-            await asyncio.sleep(1)
-
-    def finish(self, request_id: str, result: Result):
-        row = self.db.get("request", request_id)
-        if row.get("result"):
-            return
-        with self.db.transaction():
-            finished = {**row, "status": result.status, "result": result.model_dump(mode="json")}
-            self.db.put("request", request_id, finished)
-            if row["input"].get("stream"):
-                self.streams.append(request_id, "gateway.result", self.response(finished))
-        self.delivery_ready.set()
-        self.completed.setdefault(request_id, asyncio.Event()).set()
+            await self.wait(row)
+            result = Result.model_validate(row["result"])
+            if result.status != "cancelled" and (result.content or result.attachments):
+                await self.channels.deliver(row, result)
+        except Exception:
+            log.exception("channel response failed request_id=%s", row["request_id"])
 
     async def query(self, frontend, request_id):
         self.require_frontend(frontend)
-        row = self.db.get("request", request_id)
-        if not row or row["frontend_id"] != frontend:
-            raise HTTPException(404, "request not found")
-        if not row.get("result") and row["bucket_id"]:
-            self.backend.watch(request_id)
-        elif row.get("result") and not row.get("session_title"):
-            try:
-                await self.backend.refresh_title(row)
-            except (httpx.HTTPError, HTTPException, TimeoutError):
-                log.debug("session title unavailable request_id=%s", request_id)
-            row = self.db.get("request", request_id)
+        row = self.context(await self.control.request(frontend, request_id))
+        row["_query"] = True
+        result = await self.backend.poll(row)
+        if result is not None:
+            row.update(status=result.status, result=result.model_dump(mode="json"))
         return row
 
     async def upload_request(self, frontend, request_id, bucket_id, root_session):
         self.require_frontend(frontend)
-        row = self.db.get("request", request_id)
-        if not row or row["frontend_id"] != frontend:
-            raise HTTPException(404, "request not found")
         if not root_session:
             raise PermissionError("root session is required")
         remote = await self.control.request(frontend, request_id)
         if remote["bucket_id"] != bucket_id or remote["submit"].get("session_id") != root_session:
             raise PermissionError("attachment request/session ownership mismatch")
-        row = self.db.get("request", request_id)  # Cancellation may arrive during the CU query.
-        if (row.get("result") or remote.get("result") or row.get("cancel_requested")
+        if (remote.get("result") or remote.get("cancel_requested")
                 or remote["submit"]["deadline_at"] <= time.time()):
             raise HTTPException(409, "request is no longer accepting attachments")
-        return {**row, "submit": remote["submit"], "bucket_id": bucket_id}
+        return self.context(remote)
 
     @staticmethod
     def response(row):
@@ -216,48 +151,24 @@ class GatewayService:
                 "chat_id": row["chat_id"], "bucket_id": row["bucket_id"],
                 "session_title": row.get("session_title"),
                 "identity_id": Identity.model_validate(identity).identity_id, "metadata": row["metadata"],
-                "delivery_state": row["delivery"], **(row.get("result") or {})}
-
+                **(row.get("result") or {})}
 
     async def dispatch_channel(self, frontend_id: str, payload: dict) -> None:
         event = payload.get("event") or {}
-        metadata = event.get("metadata") or {}
-        message_id = metadata.get("message_id")
-        request_id = "req_" + digest([frontend_id, event.get("user_id"), event.get("chat_id"), message_id]) if message_id else None
-        try:
-            await self.submit(frontend_id, Inbound(user_id=event["user_id"],
-                chat_id=event.get("chat_id"), content=event.get("content") or "",
-                attachments=event.get("attachments") or [], metadata=metadata, request_id=request_id))
-        except Exception:
-            log.exception("subscribe dispatch failed frontend_id=%s chat_id=%s",
-                          frontend_id, event.get("chat_id"))
-            # The HTTP subscriber must see the failure rather than acknowledging lost input.
-            raise
+        await self.submit(frontend_id, Inbound(user_id=event["user_id"],
+            chat_id=event.get("chat_id"), content=event.get("content") or "",
+            attachments=event.get("attachments") or [], metadata=event.get("metadata") or {}))
 
-    async def deliveries(self) -> None:
-        # A crash after sending but before saving success is ambiguous. Never blindly resend.
-        for row in self.db.records("request"):
-            if row["delivery"] == "sending":
-                self.db.put("request", row["request_id"], {**row, "delivery": "unknown"})
-        while True:
-            self.delivery_ready.clear()
-            for row in self.db.records("request"):
-                if row["sync"] or not row.get("result") or row["delivery"] != "pending":
-                    continue
-                result = Result.model_validate(row["result"])
-                if result.status == "cancelled" or not (result.content or result.attachments):
-                    self.db.put("request", row["request_id"], {**row, "delivery": "skipped"})
-                    continue
-                self.db.put("request", row["request_id"], {**row, "delivery": "sending"})
-                try:
-                    await self.channels.deliver(row, result)
-                    status = "sent"
-                except Exception:
-                    log.exception("channel delivery uncertain request_id=%s", row["request_id"])
-                    status = "unknown"
-                latest = self.db.get("request", row["request_id"])
-                self.db.put("request", row["request_id"], {**latest, "delivery": status})
-            await self.delivery_ready.wait()
+    async def close(self):
+        await self.intake.close()
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.workspace_jobs.close()
+        await self.backend.close()
+        await self.channels.stop()
+        await self.control.close()
+        self.db.close()
 
 
 def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, control=None):
@@ -267,25 +178,17 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
     async def lifespan(app):
         await service.workspace_jobs.start()
         await service.channels.start(service.dispatch_channel)
-        tasks = [asyncio.create_task(service.deliveries()), asyncio.create_task(service.recover_submissions())]
         try:
             yield
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await service.workspace_jobs.close()
-            await service.backend.close()
-            await service.channels.stop()
-            await service.control.close()
-            service.db.close()
+            await service.close()
 
     app = FastAPI(title="Channel gateway", lifespan=lifespan)
     if config.workspace.cors_origins:
         from fastapi.middleware.cors import CORSMiddleware
         app.add_middleware(CORSMiddleware, allow_origins=config.workspace.cors_origins,
             allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["X-API-Key", "Content-Type", "Range", "If-Range", "If-None-Match"],
+            allow_headers=["X-API-Key", "Content-Type", "Range", "If-Range", "If-None-Match", "Last-Event-ID"],
             expose_headers=["Content-Disposition", "Content-Length", "Content-Range", "ETag", "Accept-Ranges"])
     install_workspace_routes(app, service.workspaces, service.workspace_jobs)
     protect_model_validation(app)
@@ -299,7 +202,7 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
     @app.exception_handler(httpx.HTTPError)
     async def unavailable(request, exc):
         from fastapi.responses import JSONResponse
-        return JSONResponse({"detail": "control unavailable; accepted requests remain queued"}, status_code=503)
+        return JSONResponse({"detail": "upstream unavailable"}, status_code=503)
 
     @app.exception_handler(PermissionError)
     async def forbidden(request, exc):
@@ -358,30 +261,25 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
 
     @app.post("/inbound-sync/{frontend_id}")
     async def inbound_sync(frontend_id: str, body: Inbound, request: Request):
-        cursor = request.headers.get("last-event-id")
-        after = 0
-        if cursor is not None:
-            if not body.stream or not cursor.isascii() or not cursor.isdecimal() or len(cursor) > 19:
-                raise HTTPException(400, "Last-Event-ID requires stream=true and a nonnegative integer")
-            after = int(cursor)
-            existing = service.db.get("request", body.request_id) if body.request_id else None
-            if not existing or existing["frontend_id"] != frontend_id:
-                raise HTTPException(404, "stream request not found; resume requires its request_id")
-            if after > service.streams.last_seq(body.request_id):
-                raise HTTPException(400, "Last-Event-ID exceeds the request stream")
-        row = await service.submit(frontend_id, body, sync=True)
+        if body.stream and "last-event-id" in request.headers:
+            service.require_frontend(frontend_id)
+            if not body.request_id:
+                raise HTTPException(400, "request_id is required to reconnect")
+            row = service.context(await service.control.request(frontend_id, body.request_id))
+        else:
+            row = await service.submit(frontend_id, body, sync=True)
         if body.stream:
-            return StreamingResponse(
-                service.streams.iterate(row["request_id"], after, config.limits.request_seconds),
-                media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-        ready = service.completed.setdefault(row["request_id"], asyncio.Event())
-        if not row.get("result"):
-            try:
-                await asyncio.wait_for(ready.wait(), config.limits.request_seconds)
-            except TimeoutError:
-                raise HTTPException(504, {"request_id": row["request_id"], "error": "reply timeout"}) from None
-        return service.response(service.db.get("request", row["request_id"]))
+            return await service.backend.stream(row, request)
+        try:
+            return await service.wait(row)
+        except TimeoutError:
+            raise HTTPException(504, {"request_id": row["request_id"], "error": "reply timeout"}) from None
+
+    @app.get("/requests/{frontend_id}/{request_id}/events")
+    async def events(frontend_id: str, request_id: str, request: Request):
+        service.require_frontend(frontend_id)
+        row = service.context(await service.control.request(frontend_id, request_id))
+        return await service.backend.stream(row, request)
 
     @app.get("/requests/{frontend_id}/{request_id}")
     async def query(frontend_id: str, request_id: str):
@@ -390,15 +288,8 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
     @app.post("/requests/{frontend_id}/{request_id}/cancel")
     async def cancel(frontend_id: str, request_id: str):
         service.require_frontend(frontend_id)
-        row = service.db.get("request", request_id)
-        if not row or row["frontend_id"] != frontend_id:
-            raise HTTPException(404, "request not found")
-        service.db.put("request", request_id, {**row, "cancel_requested": True})
-        try:
-            await service.forward_cancel(request_id)
-        except httpx.HTTPError:
-            log.warning("cancellation durable; retrying request_id=%s", request_id)
-        return service.response(service.db.get("request", request_id))
+        remote = await service.control.cancel(frontend_id, request_id)
+        return service.response(service.context(remote))
 
     @app.post("/subscribe/{frontend_id}")
     async def subscribe(frontend_id: str, request: Request):

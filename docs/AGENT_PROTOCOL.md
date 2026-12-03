@@ -16,7 +16,7 @@ CU 以 Pod 为单位调度桶；Pod 入口 `python -m agent_adapter`。Adapter �
 | --- | --- |
 | GET /v1/health | 协议版本、就绪状态；引擎未就绪返回 503 |
 | GET /v1/capabilities | 后端支持的能力和固定事件 profile |
-| GET /v1/status | busy、待处理请求、未收集输出；用于回收检查 |
+| GET /v1/status | busy、待处理请求；用于回收检查 |
 | PUT /v1/sessions/{id} | 幂等创建/恢复；owner、workspace |
 | GET /v1/sessions/{id} | 标准会话快照 id/owner/workspace/title |
 | POST /v1/sessions/{id}/export | 会话树不透明快照，必须 idle |
@@ -26,7 +26,6 @@ CU 以 Pod 为单位调度桶；Pod 入口 `python -m agent_adapter`。Adapter �
 | PUT /v1/requests/{id} | 持久化 Submit，含可选 model_config |
 | GET /v1/requests/{id} | 请求状态、结果、标题、最后事件游标 |
 | POST /v1/requests/{id}/cancel | 取消本请求及其子执行；不取消之后的请求 |
-| POST /v1/requests/{id}/collected | 输出已由 Gateway 持久化，允许回收 |
 | GET /v1/requests/{id}/events?after=N | 持久化事件分页，最多 256 条 |
 | GET /v1/requests/{id}/events/stream | SSE；Last-Event-ID 续传 |
 | PUT /v1/configuration | 应用通用 MCP/skills 资源配置 |
@@ -36,13 +35,13 @@ CU 以 Pod 为单位调度桶；Pod 入口 `python -m agent_adapter`。Adapter �
 
 请求先持久化后入队；未确认入队重试使用相同后端幂等 ID。状态为 queued/accepted/running/completed/failed/cancelled。终态不可反转；结果正文、用量和附件在结果快照中。原生单个 step、子会话 idle 或工具结束都不等于请求完成。
 
-取消先持久化意图再执行，重启继续；截止时间由 CU 和 Adapter 共同执行。结果及前序事件持久化后才对外报告终态。Gateway 持久化结果后确认 collected；CU 与 Adapter 都检查未收集输出，避免提前回收。
+取消先持久化意图再执行，重启继续；截止时间由 CU 和 Adapter 共同执行。结果及前序事件持久化后才对外报告终态。CU 主动读取请求终态；Adapter 的 busy 只计算待执行请求及引擎内部工作，不等待 Gateway 收集确认。
 
 ## 事件 profile：opencode-v1
 
 保留当前项目对外 `{id,type,properties}` 事件对象及 `message.updated`、`message.part.updated`、`message.part.delta`、`session.status`、permission/question 等语义。具体支持事件和字段以随代码发布的事件 Schema 为准；不宣称实现全部 OpenCode API。
 
-SSE `event: opencode.event` 的 data 直接为该对象，传输 `id` 为 Adapter 的请求内单调整数游标；对象 id 是事件去重身份，二者不能混用。Adapter 控制帧为 `adapter.session` 和 `adapter.result`。Gateway 保留原有 gateway.start/session/result/error 包装，不把这些项目扩展称为 OpenCode 官方事件。
+SSE `event: opencode.event` 的 data 直接为该对象，传输 `id` 为 Adapter 的请求内单调整数游标；对象 id 是事件去重身份，二者不能混用。Adapter 控制帧为 `adapter.session` 和 `adapter.result`。Gateway 逐字节转发 Adapter SSE（包含这些控制帧），不增加 gateway.* 包装，也不保存自己的事件日志或游标。
 
 每个请求、message、part、tool 的身份在重放中稳定。去重、投影 checkpoint、事件序号在同一事务提交。重复传输不重复追加 delta。断线丢失的原生 token delta 不伪造；通过完整 part 更新补齐。最后的 result 是快照，不能追加为另一段正文。
 

@@ -43,24 +43,9 @@ async def test_native_admission_idempotency_and_result_ownership(control):
             await http.post("/internal/submit/web", json={**body, "content": "different"})
         ).status_code == 409
         assert (await http.get("/internal/requests/foreign/r")).status_code == 404
-        assert (
-            await http.post(
-                "/internal/requests/web/r/collected",
-                json={"request_id": "other", "status": "completed"},
-            )
-        ).status_code == 400
-        assert (
-            await http.post(
-                "/internal/requests/web/r/collected",
-                json={"request_id": "r", "status": "completed", "content": "not control data"},
-            )
-        ).status_code == 422
-        assert (
-            await http.post(
-                "/internal/requests/web/r/collected",
-                json={"request_id": "r", "status": "completed"},
-            )
-        ).status_code == 200
+        assert (await http.post("/internal/requests/web/r/collected", json={})).status_code == 404
+        native.answer(row)
+        await service.observe(row)
         assert not service.pool.busy("b")
         assert service.db.get("request", "r")["result"] == {
             "request_id": "r",
@@ -88,15 +73,15 @@ async def test_uncertain_native_admission_reuses_durable_input_id(control):
 
 
 @pytest.mark.asyncio
-async def test_cancel_is_native_and_output_stays_pinned_until_collected(control):
+async def test_cancel_is_native_and_releases_capacity(control):
     service = control.state.service
-    row = await service.submit("web", Inbound(request_id="r", user_id="alice", content="hello"))
+    await service.submit("web", Inbound(request_id="r", user_id="alice", content="hello"))
     native = await service.pool.client("b")
     native.native.cancel_input = AsyncMock()
     await service.cancel("r")
     native.native.cancel_input.assert_awaited_once_with(native.service.record("r")["checkpoint"]["native"])
     assert service.db.get("request", "r")["result"]["status"] == "cancelled"
-    assert service.pool.busy("b")
+    assert not service.pool.busy("b")
 
 
 @pytest.mark.asyncio

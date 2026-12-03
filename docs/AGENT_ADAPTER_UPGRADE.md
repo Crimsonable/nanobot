@@ -17,7 +17,7 @@ CU 调度桶 Pod。Pod 入口运行 `python -m agent_adapter`，Adapter 启动�
      --control-db /data/control/control.sqlite --apply
    ```
 
-   不带 `--apply` 只检查状态并生成配置。工具拒绝活动 writer、未收集请求和未完成迁移；不修改 Kubernetes。应用时先创建 SQLite 完整备份 `control.sqlite.before-adapter`，再移除旧路由字段，保留会话目录和原生历史。输出文件不覆盖既有文件。CU 启动也拒绝旧协议的在途请求。
+   不带 `--apply` 只检查状态并生成配置。工具拒绝活动 writer、未完成请求和未完成迁移；不修改 Kubernetes。应用时先创建 SQLite 完整备份 `control.sqlite.before-adapter`，再移除旧路由字段，保留会话目录和原生历史。输出文件不覆盖既有文件。CU 启动也拒绝旧协议的在途请求。
 3. 检查新配置，把 `bucket.opencode` 改为 `bucket.adapter`，原生参数移到 `adapter.driver_options`；`opencode_host_path` 改为 `engine_host_path`。迁移工具自动完成这些转换。若原配置未写 opencode 参数，新默认配置即可工作。自定义二进制路径需确认挂载内实际位置。
 4. 将生成的总表替换为正式配置；部署新镜像、源码和插件。用 `scripts.render_bucket_updates` 生成已有桶的新 Pod 模板，检查后应用；该工具保留副本数。启动 CU/Gateway 并恢复入站。CU 唤醒历史桶时通过 Adapter 复用既有会话目录。
 

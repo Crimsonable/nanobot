@@ -88,7 +88,7 @@ class SessionManager:
             await self.pool.ready(target_bucket, recover=True)
             source, target = await self.pool.client(source_bucket), await self.pool.client(target_bucket)
             if movement["step"] == "export":
-                pending = any(not r.get("output_collected") and Submit.model_validate(r["submit"]).session_key == submit.session_key
+                pending = any(not r.get("result") and Submit.model_validate(r["submit"]).session_key == submit.session_key
                               for r in self.db.records("request"))
                 if pending:
                     self.db.delete("migration", submit.session_key)

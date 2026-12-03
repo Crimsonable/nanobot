@@ -40,9 +40,7 @@ async def migration(tmp_path):
         {"id": "child-user", "type": "user", "text": "child", "time": {"created": 1}}
     ]
     await source.service.poll("old")
-    await source.collected("old")
     service.complete(ExecutionStatus(request_id="old", status="completed"))
-    service.db.put("request", "old", {**service.db.get("request", "old"), "output_collected": True})
     submit = Submit.model_validate(row["submit"])
     service.pool.release(submit.session_key)
     yield service, submit, source, target
@@ -133,7 +131,7 @@ async def test_interrupted_transfer_keeps_target_when_original_bucket_frees_up(m
     assert service.db.get("migration", business.session_key)["target"] == "b"
     service.complete(ExecutionStatus(request_id="busy", status="completed"))
     service.db.put(
-        "request", "busy", {**service.db.get("request", "busy"), "output_collected": True}
+        "request", "busy", {**service.db.get("request", "busy"), "result": {"status": "completed"}}
     )
     service.pool.release(Submit.model_validate(blocker["submit"]).session_key)
     assert not service.pool.bindings("a")

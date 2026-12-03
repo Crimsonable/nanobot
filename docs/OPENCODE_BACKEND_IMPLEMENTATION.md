@@ -41,7 +41,7 @@ shell 继续由原生工具执行及取消。pool 插件把命令包装为 `time
 
 `behavior` 只接受 `pool` / `individual`，省略时为 `pool`。individual ID 为 `opencode-user-` 加现有 `Identity.identity_id` 的前 32 个十六进制字符；摘要使用规范 JSON 编码的 frontend_id + user_id，不包含 chat_id，不依赖配置的共享池名称前缀。桶记录保存完整 owner 并校验，不用额外的用户到随机桶映射表。
 
-修改总表后重启 CU 加载配置。切换只改变后续新请求的目标选择，已提交请求仍在原桶完成。源会话有活动工作或未采集输出时，CU 返回可重试的 503，Gateway 保留请求并重试，不回退到旧模式执行。只等待该会话，不排空整个 frontend。未访问的会话保留原桶记录和历史；不能因为 frontend 改了模式就删除旧桶数据。
+修改总表后重启 CU 加载配置。切换只改变后续新请求的目标选择，已提交请求仍在原桶完成。源会话有活动工作时，CU 返回可重试的 503，Gateway 将错误交给调用方，不回退到旧模式执行。只等待该会话，不排空整个 frontend。未访问的会话保留原桶记录和历史；不能因为 frontend 改了模式就删除旧桶数据。
 
 源桶等于目标桶则恢复原 session；不等则共用 `SessionManager.prepare/transfer` 导出、导入和验证。原生 session ID、子会话、消息及用户工作区路径保持不变。迁移中断时先恢复已经记录的目标，再按当前模式判断是否还需迁移；新输入最终只提交给当前模式的目标。
 
@@ -77,7 +77,7 @@ OpenCode Driver 每桶共用一条原生 `/api/event` SSE，按 Driver 保存的
 
 单条请求以原生 idle 及整棵会话树、inbox、后台任务清空判断完成。连续排队输入可能共用一个执行结束标记，此时下一条已消费的原生 user 消息构成上一条回复的边界。OpenCode Driver 只用当前请求根会话的最终 assistant 步骤作为正文，子会话不覆盖正文。
 
-Gateway 先持久化最终回复与 SSE 终态，再向 Adapter 和 CU 确认 collected。CU 收到确认前保留桶；外部渠道发送失败不会继续占用执行桶。发送中崩溃恢复为 unknown，避免盲目重发。
+Gateway 使用内存提交队列并原样代理上游 SSE，不保存请求/结果/事件，不做重放。CU 独立读取执行终态，取消 collected 确认与未收集输出占桶机制；完成后按原有空闲 TTL 回收。
 
 附件链路见 [附件 API](ATTACHMENT_UPLOAD_API.md)。`publish_attachment` 直接注册在原生工具目录，插件创建文件快照后调用 Adapter artifacts API，由 Adapter 鉴权并转发 Gateway。模型不能选择渠道、用户或存储凭据。
 

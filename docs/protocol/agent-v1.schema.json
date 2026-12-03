@@ -346,11 +346,6 @@
           "default": 0,
           "title": "Last Sequence",
           "type": "integer"
-        },
-        "collected": {
-          "default": false,
-          "title": "Collected",
-          "type": "boolean"
         }
       },
       "required": [

@@ -78,7 +78,6 @@ class RequestSnapshot(StrictModel):
     session_title: str | None = None
     result: Result | None = None
     last_sequence: int = 0
-    collected: bool = False
 
 
 class SessionArchive(StrictModel):

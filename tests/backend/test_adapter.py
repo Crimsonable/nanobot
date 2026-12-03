@@ -49,7 +49,7 @@ async def test_adapter_restart_replays_durable_events_without_reexecution(tmp_pa
         adapter.native.answer({"submit": value, "request_id": "r"})
         first = await adapter.events("r")
         assert first["events"][-1]["event"] == "adapter.result"
-        assert (await adapter.status())["busy"]
+        assert not (await adapter.status())["busy"]
         adapter.service.db.close()
         adapter.service = AdapterService(adapter.service.config, adapter.driver)
         adapter.app.state.service.db = adapter.service.db
@@ -59,7 +59,7 @@ async def test_adapter_restart_replays_durable_events_without_reexecution(tmp_pa
         cursor = first["last_sequence"]
         response = await adapter.http.get("/v1/requests/r/events/stream", headers={"Last-Event-ID": str(cursor)})
         assert response.status_code == 200 and response.text == ""
-        await adapter.collected("r")
+        assert (await adapter.http.post("/v1/requests/r/collected")).status_code == 404
         assert not (await adapter.status())["busy"]
     finally:
         await adapter.close()
@@ -127,7 +127,7 @@ def test_upgrade_refuses_pending_work_and_preserves_completed_history(tmp_path):
     with pytest.raises(ValueError, match="drain"):
         migrate_control(path, apply=True)
     db = Journal(path)
-    db.put("request", "r", {**db.get("request", "r"), "output_collected": True})
+    db.put("request", "r", {**db.get("request", "r"), "result": {"status": "completed"}})
     db.put("session", "s", {"session_id": "s", "bucket_id": "b"})
     db.close()
     migrate_control(path, apply=True)

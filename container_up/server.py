@@ -28,7 +28,7 @@ class ControlService:
     def __init__(self, config: ControlConfig):
         self.config = config
         self.db = Journal(config.state_root / "control.sqlite")
-        if any(r.get("protocol_version") != PROTOCOL_VERSION and not r.get("output_collected")
+        if any(r.get("protocol_version") != PROTOCOL_VERSION and not r.get("result")
                for r in self.db.records("request")):
             self.db.close()
             raise RuntimeError("in-flight requests use an older protocol; drain with the old release before upgrading")
@@ -186,6 +186,11 @@ class ControlService:
         self.complete(ExecutionStatus(request_id=request_id, status="failed" if expired else "cancelled",
                                      error="REQUEST_TIMEOUT" if expired else None))
 
+    async def observe(self, row):
+        snapshot = await (await self.pool.client(row["bucket_id"])).request(row["request_id"])
+        if result := snapshot.get("result"):
+            self.complete(ExecutionStatus(**{key: result.get(key) for key in ("request_id", "status", "error")}))
+
     async def recover(self):
         async def recover_request(row):
             try:
@@ -194,6 +199,11 @@ class ControlService:
                     row = self.db.get("request", row["request_id"])
                     if row.get("result"):
                         return
+                    if row.get("admitted"):
+                        await self.observe(row)
+                        row = self.db.get("request", row["request_id"])
+                        if row.get("result"):
+                            return
                     if row.get("cancel_requested") or row["submit"]["deadline_at"] <= time.time():
                         await self.cancel(row["request_id"], expired=not row.get("cancel_requested"))
                     elif not row.get("admitted"):
@@ -276,17 +286,6 @@ def create_app(config: ControlConfig) -> FastAPI:
         async with service.session_locks.setdefault(key, asyncio.Lock()):
             await service.cancel(request_id)
         return service.db.get("request", request_id)
-
-    @app.post("/internal/requests/{frontend_id}/{request_id}/collected")
-    async def collected(frontend_id: str, request_id: str, result: ExecutionStatus):
-        await query(frontend_id, request_id)
-        if result.request_id != request_id:
-            raise ValueError("result identity mismatch")
-        service.complete(result)
-        row = service.db.get("request", request_id)
-        service.db.put("request", request_id, {**row, "output_collected": True})
-        pool.release(Submit.model_validate(row["submit"]).session_key)
-        return {"status": "ok"}
 
     @app.get("/internal/buckets/{bucket_id}")
     async def bucket(bucket_id: str):

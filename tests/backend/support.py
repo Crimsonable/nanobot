@@ -220,6 +220,10 @@ class LocalAdapter(AdapterClient):
         await self.service.poll(submit["request_id"])
         return result
 
+    async def request(self, rid):
+        await self.service.poll(rid)
+        return await super().request(rid)
+
     async def events(self, rid, after=0):
         await self.service.poll(rid)
         return await super().events(rid, after)
@@ -274,21 +278,18 @@ class LocalControl:
         return await self.service.submit(frontend, Inbound.model_validate(body))
 
     async def request(self, frontend, request_id):
-        return self.service.db.get("request", request_id)
+        from fastapi import HTTPException
+        row = self.service.db.get("request", request_id)
+        if not row or row["submit"]["identity"]["frontend_id"] != frontend:
+            raise HTTPException(404, "request not found")
+        return row
 
     async def bucket(self, bucket_id):
         return self.service.db.get("bucket", bucket_id)
 
     async def cancel(self, frontend, request_id):
         await self.service.cancel(request_id)
-
-    async def collected(self, frontend, request_id, result):
-        from agent_backend.models import ExecutionStatus, Submit
-
-        self.service.complete(ExecutionStatus.model_validate(result))
-        row = self.service.db.get("request", request_id)
-        self.service.db.put("request", request_id, {**row, "output_collected": True})
-        self.service.pool.release(Submit.model_validate(row["submit"]).session_key)
+        return await self.request(frontend, request_id)
 
     async def close(self):
         for native in self.service.pool.manager.natives.values():

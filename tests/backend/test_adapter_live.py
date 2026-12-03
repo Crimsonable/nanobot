@@ -94,15 +94,22 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
                     assert response.status_code == 200, response.text
                     assert 'event: opencode.event' in response.text
                     frames = response.text.split("\n\n")
-                    final = next(f for f in frames if "event: gateway.result" in f)
+                    final = next(f for f in frames if "event: adapter.result" in f)
                     result = json.loads(next(line[6:] for line in final.splitlines() if line.startswith("data: ")))
                     assert result["status"] == "completed" and result["content"] == "local reply"
                     assert len(result["attachments"]) == 1, [c["messages"] for c in model_calls]
                     assert uploaded == [b"published through adapter"]
                     async with asyncio.timeout(10):
-                        while not service.db.get("request", "r").get("output_collected"):
+                        while not service.db.get("request", "r").get("result"):
                             await asyncio.sleep(0.1)
                     assert "native" not in service.db.get("request", "r")
+                    assert not gw.state.service.db.records("request")
+                    async with httpx.AsyncClient(base_url=endpoint["url"], headers={"Authorization": "Bearer " + endpoint["token"]}) as direct:
+                        original = await direct.get("/v1/requests/r/events/stream")
+                    assert original.content == response.content
+                    cursor = [line[4:] for line in response.text.splitlines() if line.startswith("id: ")][-1]
+                    resumed = await http.get("/requests/web/r/events", headers={"Last-Event-ID": cursor})
+                    assert resumed.status_code == 200 and resumed.content == b""
             client = AdapterClient(endpoint)
             first = await client.events("r")
             assert first["events"][-1]["event"] == "adapter.result"
@@ -110,7 +117,7 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
         async with native_process(config) as (_, endpoint):
             client = AdapterClient(endpoint)
             try:
-                assert (await client.request("r"))["collected"]
+                assert (await client.request("r"))["status"] == "completed"
                 assert await client.events("r") == first
             finally:
                 await client.close()

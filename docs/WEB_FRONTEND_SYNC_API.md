@@ -26,7 +26,7 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 | --- | --- | --- | --- |
 | `user_id` | `string` | 是 | 用户唯一标识，用于区分身份及用户工作目录。同一用户保持不变，长度 1～500 |
 | `chat_id` | `string` | 否 | 会话标识，在同一 `frontend_id + user_id` 下区分会话。相同值继续原会话，新值开启另一会话。省略、`null` 或纯空白时使用 `default`，建议显式填写 |
-| `request_id` | `string` | 否 | 单条消息的唯一编号，用于重试去重、查询及取消。建议前端生成全局唯一 UUID，非空时最长 100 字符；省略、`null` 或空字符串时后端生成。每条新消息使用新编号 |
+| `request_id` | `string` | 否 | 单条消息的唯一编号，用于执行关联、查询及取消；Gateway 不进行请求去重。建议前端生成全局唯一 UUID，非空时最长 100 字符；省略、`null` 或空字符串时后端生成。每条新消息使用新编号 |
 | `content` | `string` | 是 | 用户文本或附件处理要求，最长 200000 字符。仅传附件时也须提供，可填空字符串 |
 | `attachments` | `array` | 否 | 附件引用列表，默认 `[]`，最多 32 个。支持 URL 字符串或附件对象，详见第 4 节；不传文件二进制或 Base64 |
 | `metadata` | `object` | 否 | 业务扩展信息，例如流水号、页面来源。默认 `{}`，随请求记录并在响应中返回，不用于选择会话；provider/frontend_id 为 Gateway 按注册配置填入的保留字段 |
@@ -70,7 +70,6 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
   "content": "附件分析完成。",
   "attachments": [],
   "metadata": {"trace_id": "trace-001", "source": "frontend"},
-  "delivery_state": "pending",
   "error": null,
   "partial": false,
   "usage": null
@@ -92,7 +91,6 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 | `content` | `string` | AI 最终回复文本，纯附件回复时可能为空；结果尚未到达时没有此字段 |
 | `attachments` | `array<object>` | 回复附件列表，默认 `[]`，使用对象中的 `url` 下载；结果尚未到达时没有此字段 |
 | `metadata` | `object` | 提交时的业务扩展信息，加上 Gateway 确定的 provider/frontend_id；对其他业务字段保持兼容 |
-| `delivery_state` | `string` | 渠道回调投递状态。同步请求不发送回调，通常保持 `pending`，不表示 AI 仍在执行。异步请求还可能为 `sending`、`sent`、`unknown`、`skipped` |
 | `error` | `string / null` | 错误说明，无错误时为 `null`；结果到达前可能没有此字段 |
 | `partial` | `boolean` | 是否为不完整结果，默认 `false`；为 `true` 时不能把正文当作完整成果。结果到达前可能没有此字段 |
 | `usage` | `object / null` | 模型 token 用量，无统计时为 `null`；结果到达前可能没有此字段 |
@@ -109,7 +107,7 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 
 HTTP 200 只表示接口正常返回，前端仍须检查 `status`。例如 `status` 为 `failed` 时展示 `error`，不能按执行成功处理。
 
-创建新会话时不指定标题，由 OpenCode 根据用户消息异步生成。Driver 从原生主会话快照读取标题并通过 Adapter 提供标准标题，不依赖可能错过的创建或重命名事件。正文完成后，若标题仍未生成，最多额外等待 5 秒（不超过请求截止时间）；标题生成失败不会使正文回复失败。若最终 `session_title` 为 `null`，后续调用查询接口会尝试补取迟到的标题；原生会话暂时不可访问时仍返回已保存的回复。已有会话保留原来的标题。
+创建新会话时不指定标题，由 OpenCode 根据用户消息异步生成。Driver 从原生主会话快照读取标题并通过 Adapter 提供标准标题，不依赖可能错过的创建或重命名事件。正文完成后，若标题仍未生成，最多额外等待 5 秒（不超过请求截止时间）；标题生成失败不会使正文回复失败。若最终 `session_title` 为 `null`，后续调用查询接口会尝试补取迟到的标题；上游不可用时返回错误，Gateway 不缓存回复。已有会话保留原来的标题。
 
 ## 2. 超时与查询请求
 
@@ -145,7 +143,7 @@ GET /requests/web-test/web-msg-20261028-001
 
 成功响应为 HTTP 200，字段见第 1 节。未收到最终结果时，不含 `content`、`attachments`、`error`、`partial`、`usage`；继续查询，直到状态为 `completed`、`failed` 或 `cancelled`。请求不存在或不属于该 frontend 时返回 HTTP 404。
 
-重试约定：相同 `request_id`、相同 frontend、相同请求内容及相同调用方式会复用原请求；修改内容后复用编号返回 HTTP 409。不要因超时换一个编号盲目重发有副作用的任务。
+前端负责业务请求去重。Gateway 每次入站均进入内存队列并转发；CU/执行端仍使用 request_id 保护执行提交，因此不同内容复用执行编号可能被上游拒绝。Gateway 不做自动补交或重启恢复。
 
 ## 3. 取消请求
 
@@ -299,109 +297,16 @@ AI 生成文件由 `publish_attachment` 由插件直接调用 Gateway，Gateway 
 
 附件链路说明见 [附件协议](ATTACHMENT_UPLOAD_API.md)。
 
-## 7. 流式接收 OpenCode 原生事件
+## 7. 上游 SSE 原样转发
 
-仅 Web 渠道的 `POST /inbound-sync/{frontend_id}` 支持 `stream: true`。接口仍是 POST，同步请求不触发渠道回调。省略 `stream` 与显式 `false` 完全等价，保持原有 JSON 响应和请求去重行为；`true` 属于不同的请求指纹，不能用已经提交的非流式请求编号切换模式。异步 `/inbound` 或非 Web 渠道传入 `stream: true` 返回 400。
+Web 调用 `POST /inbound-sync/{frontend_id}` 并设置 `stream: true`，提交后连接 Adapter 的 `/v1/requests/{request_id}/events/stream`。省略 `stream` 时仍返回最终 JSON。异步入口不接受 `stream: true`。
 
-请求示例：
+已有请求使用 `GET /requests/{frontend_id}/{request_id}/events` 订阅，不再次提交请求。POST 携带 `Last-Event-ID` 时要求指定已有 request_id，同样只连接上游。请求归属由 CU 校验。
 
-```json
-{
-  "user_id": "web-demo-1",
-  "chat_id": "web-chat-1",
-  "request_id": "web-stream-001",
-  "content": "分析这个项目",
-  "stream": true
-}
-```
+Gateway 逐字节转发上游响应体，包括事件名、id、data、注释心跳、retry 和未知扩展字段；不转换 JSON、不增加 gateway.start/session/result/error，不重编号、不存储事件、不自动重连或合成补偿事件。查询参数和 Last-Event-ID 直接传给上游，语义和错误由上游决定。
 
-接受请求后返回 HTTP 200，响应头如下：
+使用 `Last-Event-ID` 或 `after`，游标由 Adapter 校验和解释。收到 `adapter.result` 后，上游结束本请求的流。
 
-```http
-Content-Type: text/event-stream; charset=utf-8
-Cache-Control: no-cache
-X-Accel-Buffering: no
-```
+上游连接建立前的错误返回对应 HTTP 状态及响应体；建立后的网络错误直接结束连接，不插入自定义 SSE 错误。客户端断开会关闭对应上游连接，不取消执行。Gateway 不等待流式接收确认，CU 独立观察执行终态并按空闲策略回收桶。
 
-### 7.1 事件格式
-
-每个事件由空行结束。`id` 是 Gateway 为本请求持久化的递增整数序号，从 1 开始；不是 OpenCode 事件 ID。`event` 区分网关控制事件与原生事件，`data` 是单行 JSON，正文中的换行按 JSON 转义。
-
-| `event` | `data` | 行为 |
-| --- | --- | --- |
-| `gateway.start` | `version: 1`、`request_id`、`frontend_id`、`user_id`、`chat_id` | 本请求事件日志的第一条；不表示模型已开始执行 |
-| `gateway.session` | `request_id`、`frontend_id`、`user_id`、`chat_id`、`session_title` | 读到主会话标题或标题变化时发送，前端据此更新会话名称；同一标题不重复发送 |
-| `opencode.event` | OpenCode 1.x 协议事件对象，包含 `id`、`type`、`properties` | Gateway 将后端 2.x 事件转换成旧协议，不额外套业务包装 |
-| `gateway.result` | 第 1 节定义的完整同步响应对象 | 最后一条持久化事件，`status` 为 `completed/failed/cancelled`，发送后关闭流 |
-| `gateway.error` | `request_id`、`code`、`message` | 本次订阅失败，发送后关闭流；没有 `id`，不进入持久化事件序列，不代表执行已终止 |
-
-示例（最终响应仅展示部分字段，实际返回第 1 节的完整结构）：
-
-```text
-id: 1
-event: gateway.start
-data: {"version":1,"request_id":"web-stream-001","frontend_id":"web-test","user_id":"web-demo-1","chat_id":"web-chat-1"}
-
-id: 2
-event: opencode.event
-data: {"type":"message.part.updated","properties":{"part":{"id":"part_1","sessionID":"ses_1","messageID":"msg_1","type":"text","text":""}}}
-
-id: 3
-event: opencode.event
-data: {"type":"message.part.delta","properties":{"sessionID":"ses_1","messageID":"msg_1","partID":"part_1","field":"text","delta":"分析完成。"}}
-
-id: 4
-event: gateway.session
-data: {"request_id":"web-stream-001","frontend_id":"web-test","user_id":"web-demo-1","chat_id":"web-chat-1","session_title":"分析附件并生成报告"}
-
-id: 5
-event: gateway.result
-data: {"request_id":"web-stream-001","status":"completed","session_title":"分析附件并生成报告","content":"分析完成。","attachments":[],"error":null,"partial":false,"usage":null}
-
-```
-
-`gateway.result.content` 是最终快照，不能追加到已经流式显示的正文，否则会重复显示。不发送 `[DONE]`。未收到 `gateway.result` 就断开连接，不代表请求成功完成。客户端若已保存终态事件的序号，重连可以收到空的 SSE 响应并立即结束。
-
-`gateway.session` 可出现在正文事件之前或之后，`gateway.result.session_title` 包含结束时已读到的标题。终态后生成的标题通过查询接口补取，不追加到已结束的 SSE 日志；重放保留原始事件内容。
-
-### 7.2 原生事件范围
-
-OpenCode Driver 读取原生 SSE 并按请求上下文筛选事件，输出固定的 OpenCode 1.x 兼容文本、推理、工具、步骤、会话状态、权限和问题事件。Adapter 持久化这些标准事件；Gateway 只通过 Adapter API 消费，普通与流式请求共用该链路。无法关联的事件不外发。
-
-Driver 从原生消息边界与结束状态确定最终回复，Adapter 持久化结果，Gateway 收集该标准快照，先持久化前序投影事件，再写入 `gateway.result`。终态之后迟到的事件不追加到已结束 SSE。子会话 idle 或单个工具完成不代表整个请求完成；连续排队输入按原生已消费消息边界区分回复。
-
-适配器持久化文本和工具状态，生成稳定的 part ID；原生事件去重、投影更新和 SSE 序号在同一事务提交，重放不会重复追加 delta。OpenCode 全局心跳不转发；Gateway 空闲时约每 15 秒发送 `: ping` 注释保活，注释没有序号，前端忽略即可。
-
-Gateway 与 Adapter 通过标准 HTTP/SSE 通信并使用请求内游标回放。Driver 从原生持久化消息补齐完整正文、工具结果与用量，不伪造断线丢失的 token delta。Gateway 已持久化的 Web SSE 仍按 Last-Event-ID 重放。
-
-### 7.3 断线续传和去重
-
-用**相同请求体、相同 `request_id`** 再次 POST，并携带最后一条已处理事件的序号：
-
-```http
-POST /inbound-sync/web-test
-Content-Type: application/json
-Last-Event-ID: 3
-```
-
-请求体仍须包含 `stream: true`。服务端从 `id > 3` 的事件开始重放，随后继续读取实时事件，不重新执行任务。不带 `Last-Event-ID` 或传 `0` 时从第一条开始重放；携带该头时必须显式提供已有请求编号。非法、负数或超过本请求现有最大序号的游标返回 400；续传请求不存在返回 404；相同编号但请求内容、身份或模式不同返回 409。
-
-事件序号只在一个请求内有意义。前端按 `(request_id, id)` 去重，处理完事件再更新游标。网关重启后事件及终态仍可重放；事件日志与请求记录一同保存在 Gateway 状态目录，本版不增加自动过期清理。
-
-浏览器使用 `fetch` POST 并解析 `response.body` 中的 SSE 帧；原生 `EventSource` 不支持携带 POST 请求体。网络 chunk 不等于一条 SSE 事件，解析器必须处理跨 chunk 的 UTF-8、行和空行边界。重连由客户端使用保存的请求及游标发起，不会自动进行。
-
-### 7.4 失败、取消和等待上限
-
-SSE 开始前的错误仍使用第 6 节的 HTTP 错误。开始发送后不能再改 HTTP 状态码：执行完成、失败或取消通过 `gateway.result.status` 表达；订阅错误通过 `gateway.error` 表达。
-
-| `gateway.error.code` | 含义 |
-| --- | --- |
-| `STREAM_WAIT_TIMEOUT` | 当前订阅等待达到 `control.limits.request_seconds`；查询或续传原请求 |
-| `REQUEST_REJECTED` | 已入队请求在后台恢复提交时被明确拒绝 |
-| `STREAM_ERROR` | 事件流读取出现异常；查询或续传原请求 |
-
-等待上限按每次 HTTP 订阅计算，重连不重置原生输入绑定的业务截止时间。客户端断开只移除订阅，不自动取消任务；停止执行仍调用第 3 节的取消接口。反向代理应关闭响应缓冲，并允许长连接；读取超时应覆盖心跳间隔。
-
-此协议不是 `useChatRuntime` 默认接受的 UI Message Stream，assistant-ui 前端仍需要将 1.x 事件适配为 UI 消息。Gateway 的状态投影仅负责 2.x → 1.x 协议转换。
-
-上线时同步更新 Gateway、CU、插件、桶镜像和 frontend 配置；桶 Pod 入口启动 Adapter，Adapter 启动 Agent 子进程，使用当前结构的桶记录和会话元数据。运行链路见 [渠道层说明](CHANNEL_GATEWAY.md)。
+浏览器应自行保存需要的历史和游标。Gateway 重启丢失内存队列和未完成回调上下文；已交给执行端的任务仍由 CU/执行端管理。恢复结果和重放取决于上游仍可用的请求/会话数据，Gateway 不承诺本地历史查询。

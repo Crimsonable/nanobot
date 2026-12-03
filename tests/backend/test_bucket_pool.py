@@ -47,10 +47,8 @@ async def collected(service, row):
         if not any(m["type"] == "idle" for m in timeline[start:end]):
             adapter.answer(row)
         await adapter.service.poll(row["request_id"])
-    await adapter.collected(row["request_id"])
     service.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
     row = service.db.get("request", row["request_id"])
-    service.db.put("request", row["request_id"], {**row, "output_collected": True})
     service.pool.release(Submit.model_validate(row["submit"]).session_key)
 
 
@@ -131,8 +129,8 @@ async def test_original_bucket_can_finish_startup_or_shutdown_and_resume(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("completed", [False, True])
-async def test_existing_binding_stays_in_full_bucket_until_output_collected(service, completed):
+@pytest.mark.parametrize("completed", [False])
+async def test_existing_binding_stays_in_full_bucket_while_execution_pending(service, completed):
     register_bucket(service, "a")
     previous = await submit(service, "alice", "previous")
     await submit(service, "bob", "busy")
