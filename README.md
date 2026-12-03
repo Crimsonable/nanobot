@@ -25,6 +25,7 @@
 - [OpenCode server](config/opencode/web-test/config/opencode-server.json)
 - [用户权限与目录范围](config/opencode/web-test/config/user-permissions.yaml)
 - [会话日志配置](config/opencode/web-test/config/session-logging.json)：按 frontend 控制思考、回复和工具日志，详见 [日志与 ID 约定](docs/SESSION_LOGGING.md)。
+- [工作区文件 API](docs/WORKSPACE_API.md)：未对话用户也可访问工作区，支持目录、批量／文件夹上传、进度与重试、下载／ZIP、预览、重命名、搜索和删除；所有路由包含 frontend_id、user_id，统一使用固定 X-API-Key。
 
 `common/frontends.json` 是统一入口总表，Gateway/CU 可同时服务多个 frontend。每个条目的渠道、回调、MinIO、bucket 配置 和闲置 TTL 仅作用于该 frontend；基础设施参数放在总表的 control 中。每个 frontend 的配置统一放在 `common/<frontend_id>/config/`：`opencode-server.json` 配置模型/provider/MCP，`user-permissions.yaml` 配置用户权限。业务资料、skills 和模板分别放在同级 `app/` 下。权限 defaults 只影响该 frontend 的用户。
 

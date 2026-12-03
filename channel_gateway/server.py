@@ -19,6 +19,9 @@ from channel_gateway.artifact_service import ArtifactService
 from channel_gateway.channel_service import ChannelService
 from channel_gateway.event_stream import RequestStreams
 from channel_gateway.opencode import NativeGateway
+from channel_gateway.workspace_jobs import WorkspaceJobs
+from channel_gateway.workspace_routes import install_workspace_routes
+from channel_gateway.workspace_service import WorkspaceService
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +39,10 @@ class ControlClient:
 
     async def submit(self, frontend, body):
         return await self.call("POST", f"/internal/submit/{quote(frontend, safe='')}", json=body)
+
+    async def ensure_workspace(self, frontend, user, api_key):
+        return await self.call("POST", f"/internal/workspaces/{quote(frontend, safe='')}/{quote(user, safe='')}/ensure",
+                               headers={"X-API-Key": api_key})
 
     async def request(self, frontend, request_id):
         return await self.call("GET", f"/internal/requests/{quote(frontend, safe='')}/{quote(request_id, safe='')}")
@@ -66,6 +73,8 @@ class GatewayService:
         self.completed: dict[str, asyncio.Event] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.native = NativeGateway(self)
+        self.workspaces = WorkspaceService(self)
+        self.workspace_jobs = WorkspaceJobs(self.workspaces)
 
     def require_frontend(self, frontend):
         if frontend not in self.config.frontends:
@@ -256,6 +265,7 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
 
     @asynccontextmanager
     async def lifespan(app):
+        await service.workspace_jobs.start()
         await service.channels.start(service.dispatch_channel)
         tasks = [asyncio.create_task(service.deliveries()), asyncio.create_task(service.recover_submissions())]
         try:
@@ -264,12 +274,20 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await service.workspace_jobs.close()
             await service.native.close()
             await service.channels.stop()
             await service.control.close()
             service.db.close()
 
     app = FastAPI(title="Channel gateway", lifespan=lifespan)
+    if config.workspace.cors_origins:
+        from fastapi.middleware.cors import CORSMiddleware
+        app.add_middleware(CORSMiddleware, allow_origins=config.workspace.cors_origins,
+            allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["X-API-Key", "Content-Type", "Range", "If-Range", "If-None-Match"],
+            expose_headers=["Content-Disposition", "Content-Length", "Content-Range", "ETag", "Accept-Ranges"])
+    install_workspace_routes(app, service.workspaces, service.workspace_jobs)
     protect_model_validation(app)
     app.state.service = service
 

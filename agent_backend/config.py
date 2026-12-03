@@ -11,6 +11,7 @@ from pydantic import Field, SecretStr, StrictBool, field_validator, model_valida
 
 from agent_backend.common import frontend_common_root, frontend_segment, scoped_public_path
 from agent_backend.models import Identity, StrictModel, digest
+from agent_backend.workspace_models import WorkspaceSettings
 from agent_backend.workspaces import workspace_path, workspace_volume_subpath
 
 BUCKET_SUFFIX_LENGTH = 12
@@ -233,6 +234,7 @@ class ControlConfig(StrictModel):
     state_root: Path = Path("/data/control")
     frontends: dict[str, Frontend]
     limits: Limits = Field(default_factory=Limits)
+    workspace: WorkspaceSettings = Field(default_factory=WorkspaceSettings)
     bucket_pool: BucketPoolConfig = Field(default_factory=BucketPoolConfig)
     bucket_templates: dict[str, BucketSettings] = Field(default_factory=dict)
     frontend_idle_ttl_seconds: dict[str, int] = Field(default_factory=dict)
@@ -265,6 +267,7 @@ class ControlSettings(StrictModel):
     state_root: Path = Path("/data/control")
     bucket_pool: BucketPoolConfig = Field(default_factory=BucketPoolConfig)
     limits: Limits = Field(default_factory=Limits)
+    workspace: WorkspaceSettings = Field(default_factory=WorkspaceSettings)
 
 
 class DeploymentBucketSettings(BucketSettings):

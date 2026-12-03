@@ -143,6 +143,8 @@ spec:
           mountPath: /data
         - name: gateway-tmp
           mountPath: /tmp
+        - name: workspace
+          mountPath: /mnt/env
         - name: source
           mountPath: /mnt/source
           readOnly: true

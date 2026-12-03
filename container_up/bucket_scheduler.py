@@ -11,13 +11,19 @@ from uuid import uuid4
 
 import httpx
 
-from agent_backend.config import BUCKET_SUFFIX_LENGTH, ControlConfig, bucket_name_prefix, individual_bucket_id
+from agent_backend.config import (
+    BUCKET_SUFFIX_LENGTH,
+    ControlConfig,
+    bucket_name_prefix,
+    individual_bucket_id,
+)
 from agent_backend.journal import Journal
 from agent_backend.models import Identity, Submit, session_key
 from agent_backend.opencode import OpenCode
 from agent_backend.session_history import SessionBusyError
 from agent_backend.workspaces import workspace_path
 from container_up.bucket_manager import BucketManager, BucketMissingError
+from container_up.workspace_registry import register_workspace
 
 log = logging.getLogger(__name__)
 
@@ -121,12 +127,8 @@ class BucketScheduler:
                 self.touch(bucket["bucket_id"])
                 return existing
             runtime = self.config.bucket_for(identity.frontend_id)
+            register_workspace(self.config, self.db, identity)
             workspace = str(workspace_path(runtime.workspace_root, identity))
-            # The original sanitizer can collide. Never grant two identities the same directory.
-            owner = self.db.get("workspace_owner", workspace)
-            if owner and owner["identity_id"] != identity.identity_id:
-                raise ValueError("workspace path collides with another user")
-            self.db.put("workspace_owner", workspace, {"identity_id": identity.identity_id})
             candidates = []
             if runtime.behavior == "pool":
                 candidates = [b for b in self.db.records("bucket") if b["behavior"] == "pool"
@@ -222,10 +224,7 @@ class BucketScheduler:
             self.reservations[key] = self.reservations.get(key, 0) + 1
             with self.hold(bucket_id):
                 try:
-                    workspace = workspace_path(self.config.bucket_for(identity.frontend_id).workspace_root, identity)
-                    if workspace.resolve() != workspace.absolute():
-                        raise PermissionError("workspace cannot contain symbolic links")
-                    workspace.mkdir(parents=True, exist_ok=True)
+                    register_workspace(self.config, self.db, identity, create=True)
                     try:
                         if (self.db.get("bucket", bucket_id)["behavior"] == "individual"
                                 or any(m["target"] == bucket_id for m in self.db.records("migration"))):

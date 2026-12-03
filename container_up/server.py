@@ -18,6 +18,7 @@ from agent_backend.session_history import SessionBusyError
 from container_up.bucket_manager import BucketMissingError
 from container_up.bucket_scheduler import BucketScheduler
 from container_up.session_manager import SessionManager
+from container_up.workspace_registry import register_workspace
 
 log = logging.getLogger(__name__)
 
@@ -89,9 +90,7 @@ class ControlService:
                             return existing
                         bucket_id = binding["bucket_id"]
                         workspace = Path(binding["workspace_path"])
-                        if workspace.resolve() != workspace.absolute():
-                            raise PermissionError("workspace cannot contain symbolic links")
-                        workspace.mkdir(parents=True, exist_ok=True)
+                        register_workspace(self.config, self.db, identity, create=True)
                         submit.session_id = await self.sessions.prepare(submit, bucket_id, workspace)
                         if not self.pool.matches_mode(self.db.get("bucket", bucket_id), identity):
                             # Finish a recorded transfer before selecting the current mode's target.
@@ -251,6 +250,16 @@ def create_app(config: ControlConfig) -> FastAPI:
     @app.post("/internal/submit/{frontend_id}")
     async def submit(frontend_id: str, body: Inbound):
         return await service.submit(frontend_id, body)
+
+    @app.post("/internal/workspaces/{frontend_id}/{user_id}/ensure")
+    async def ensure_workspace(frontend_id: str, user_id: str, request: Request):
+        import secrets
+        key = config.workspace.api_key.get_secret_value()
+        if not key or not secrets.compare_digest(request.headers.get("x-api-key", "").encode(), key.encode()):
+            raise HTTPException(401, "invalid workspace key")
+        service.require_frontend(frontend_id)
+        return register_workspace(config, service.db,
+            Identity(frontend_id=frontend_id, user_id=user_id), create=True)
 
     @app.get("/internal/requests/{frontend_id}/{request_id}")
     async def query(frontend_id: str, request_id: str):

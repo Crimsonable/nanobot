@@ -1,5 +1,9 @@
 {
   "control": {
+    "workspace": {
+      "api_key": "REPLACE_WITH_WORKSPACE_API_KEY",
+      "cors_origins": ["http://your-frontend:8090"]
+    },
     "bucket_pool": {
       "namespace": "opencode-sv-formal",
       "name_prefix": "opencode-bucket",
