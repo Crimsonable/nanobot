@@ -1,9 +1,7 @@
-"""Kubernetes lifecycle for containers running the native OpenCode server."""
+"""Kubernetes lifecycle for Pod-entry Agent Adapter buckets."""
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
 import ssl
 from pathlib import PurePosixPath
 
@@ -17,16 +15,9 @@ from container_up.mount_policy import individual_policy
 
 
 def environment(config: BucketConfig, password: str) -> dict[str, str]:
-    home = config.state_root / "opencode-home"
-    return {
-        "HOME": home.as_posix(), "XDG_CONFIG_HOME": (home / "config").as_posix(),
-        "XDG_DATA_HOME": (home / "data").as_posix(), "XDG_CACHE_HOME": (home / "cache").as_posix(),
-        "XDG_STATE_HOME": (home / "state").as_posix(), "OPENCODE_PASSWORD": password,
-        "OPENCODE_CONFIG": config.opencode.config_file.as_posix(),
-        "OPENCODE_CONFIG_PROJECT_DISABLE": "true",
-        "OPENCODE_CONFIG_CONTENT": json.dumps({"plugins": ["file://" + config.opencode.plugin_dir.as_posix()]}),
-        "MANAGED_BUCKET": config.model_dump_json(),
-    }
+    return {"ADAPTER_TOKEN": password, "MANAGED_BUCKET": config.model_dump_json(),
+            "PYTHONPATH": "/mnt/source", "PYTHONDONTWRITEBYTECODE": "1"}
+
 
 
 class BucketMissingError(RuntimeError):
@@ -97,11 +88,11 @@ class BucketManager:
         pod_labels = {**labels, "frontend-key": digest(frontend_id)[:16]}
         annotations = self.ownership(runtime)
         container = {
-            "name": "opencode", "workingDir": runtime.opencode.context_root.as_posix(), "image": pool.image, "imagePullPolicy": pool.image_pull_policy,
-            "command": [runtime.opencode.binary.as_posix()],
-            "args": ["serve", "--hostname", "0.0.0.0", "--port", str(runtime.opencode.port)],
+            "name": "adapter", "workingDir": "/mnt/source", "image": pool.image, "imagePullPolicy": pool.image_pull_policy,
+            "command": ["python", "-m", "agent_adapter"],
+            "args": [],
             "env": [{"name": key, "value": value} for key, value in environment(runtime, password).items()],
-            "ports": [{"containerPort": runtime.opencode.port, "name": "opencode"}],
+            "ports": [{"containerPort": runtime.adapter.port, "name": "adapter"}],
             "securityContext": {"privileged": True, "allowPrivilegeEscalation": True,
                                 "readOnlyRootFilesystem": False},
             "resources": {"requests": {"cpu": "1", "memory": "1Gi"},
@@ -111,7 +102,7 @@ class BucketManager:
                 {"name": "workspace", "mountPath": str(PurePosixPath("/mnt/env") / workspace_subpath),
                  "subPath": str(workspace_subpath)},
                 {"name": "source", "mountPath": "/mnt/source", "readOnly": True},
-                {"name": "opencode", "mountPath": "/opt/opencode", "readOnly": True},
+                {"name": "engine", "mountPath": "/opt/agent", "readOnly": True},
                 {"name": "common", "mountPath": str(PurePosixPath(runtime.common_root.as_posix()) / frontend_id / "app"),
                  "subPath": frontend_id + "/app", "readOnly": True},
                 {"name": "common", "mountPath": str(PurePosixPath(runtime.common_root.as_posix()) / frontend_id / "config"),
@@ -139,7 +130,7 @@ class BucketManager:
                                      {"name": "workspace", "persistentVolumeClaim": {"claimName": pool.data_pvc}},
                                      {"name": "source", "persistentVolumeClaim": {"claimName": pool.source_pvc, "readOnly": True}},
                                      {"name": "common", "persistentVolumeClaim": {"claimName": pool.common_pvc, "readOnly": True}},
-                                     {"name": "opencode", "hostPath": {"path": pool.opencode_host_path, "type": "Directory"}},
+                                     {"name": "engine", "hostPath": {"path": pool.engine_host_path, "type": "Directory"}},
                                      {"name": "tmp", "emptyDir": {"sizeLimit": "1Gi"}},
                                  ]}}}}
         if runtime.behavior == "individual":
@@ -166,9 +157,7 @@ class BucketManager:
         else:
             mounts.append({"name": "workspace", "mountPath": workspace,
                 "subPath": str(PurePosixPath(workspace).relative_to("/mnt/env")), "readOnly": access == "read_only"})
-        plugin = runtime.opencode.plugin_dir.as_posix()
-        mounts.append({"name": "source", "mountPath": plugin,
-                       "subPath": str(PurePosixPath(plugin).relative_to("/mnt/source")), "readOnly": True})
+        mounts.append({"name": "source", "mountPath": "/mnt/source", "readOnly": True})
         for mount in runtime.mounts:
             access = policy["filesystem"]["mounts"].get(mount.name, mount.access)
             if access == "none":
@@ -185,9 +174,8 @@ class BucketManager:
 
     @staticmethod
     def probe(config, password):
-        token = base64.b64encode(("opencode:" + password).encode()).decode()
-        return {"path": "/api/info", "port": config.opencode.port,
-                "httpHeaders": [{"name": "Authorization", "value": "Basic " + token}]}
+        return {"path": "/v1/health", "port": config.adapter.port,
+                "httpHeaders": [{"name": "Authorization", "value": "Bearer " + password}]}
 
     async def endpoint(self, bucket_id: str, frontend_id: str, password: str) -> dict | None:
         response = await self.request("GET", f"/api/v1/namespaces/{self.pool.namespace}/pods",
@@ -204,9 +192,11 @@ class BucketManager:
         if ":" in ip:
             ip = "[" + ip + "]"
         # A running Pod may still use the previous port after the frontend config changes.
-        container = next(c for c in pod["spec"]["containers"] if c["name"] == "opencode")
-        port = next(p["containerPort"] for p in container["ports"] if p["name"] == "opencode")
-        return {"url": f"http://{ip}:{port}", "password": password,
+        container = next((c for c in pod["spec"]["containers"] if c["name"] == "adapter"), None)
+        if container is None:
+            return None
+        port = next(p["containerPort"] for p in container["ports"] if p["name"] == "adapter")
+        return {"url": f"http://{ip}:{port}", "token": password,
                 "generation": pod["metadata"]["uid"]}
 
     async def exists(self, bucket_id: str, frontend_id: str) -> bool:

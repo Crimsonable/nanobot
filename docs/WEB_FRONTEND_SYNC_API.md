@@ -109,7 +109,7 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 
 HTTP 200 只表示接口正常返回，前端仍须检查 `status`。例如 `status` 为 `failed` 时展示 `error`，不能按执行成功处理。
 
-创建新会话时不指定标题，由 OpenCode 根据用户消息异步生成。Gateway 从原生主会话快照读取标题，不依赖可能错过的创建或重命名事件。正文完成后，若标题仍未生成，最多额外等待 5 秒（不超过请求截止时间）；标题生成失败不会使正文回复失败。若最终 `session_title` 为 `null`，后续调用查询接口会尝试补取迟到的标题；原生会话暂时不可访问时仍返回已保存的回复。已有会话保留原来的标题。
+创建新会话时不指定标题，由 OpenCode 根据用户消息异步生成。Driver 从原生主会话快照读取标题并通过 Adapter 提供标准标题，不依赖可能错过的创建或重命名事件。正文完成后，若标题仍未生成，最多额外等待 5 秒（不超过请求截止时间）；标题生成失败不会使正文回复失败。若最终 `session_title` 为 `null`，后续调用查询接口会尝试补取迟到的标题；原生会话暂时不可访问时仍返回已保存的回复。已有会话保留原来的标题。
 
 ## 2. 超时与查询请求
 
@@ -366,13 +366,13 @@ data: {"request_id":"web-stream-001","status":"completed","session_title":"分�
 
 ### 7.2 原生事件范围
 
-Gateway 直接读取 OpenCode 2.x 全局 SSE，并按 CU 登记的根会话/输入 ID 筛选请求事件。`legacy_events.py` 输出有 1.x 对应语义的文本、推理、工具、步骤、会话状态、权限和问题事件。普通与流式请求共用原生读取链路，没有 event_forwarding 配置。无法关联的事件不外发。
+OpenCode Driver 读取原生 SSE 并按请求上下文筛选事件，输出固定的 OpenCode 1.x 兼容文本、推理、工具、步骤、会话状态、权限和问题事件。Adapter 持久化这些标准事件；Gateway 只通过 Adapter API 消费，普通与流式请求共用该链路。无法关联的事件不外发。
 
-Gateway 从原生消息边界与结束状态确定最终回复，先持久化前序投影事件，再写入 `gateway.result`。终态之后迟到的事件不追加到已结束 SSE。子会话 idle 或单个工具完成不代表整个请求完成；连续排队输入按原生已消费消息边界区分回复。
+Driver 从原生消息边界与结束状态确定最终回复，Adapter 持久化结果，Gateway 收集该标准快照，先持久化前序投影事件，再写入 `gateway.result`。终态之后迟到的事件不追加到已结束 SSE。子会话 idle 或单个工具完成不代表整个请求完成；连续排队输入按原生已消费消息边界区分回复。
 
 适配器持久化文本和工具状态，生成稳定的 part ID；原生事件去重、投影更新和 SSE 序号在同一事务提交，重放不会重复追加 delta。OpenCode 全局心跳不转发；Gateway 空闲时约每 15 秒发送 `: ping` 注释保活，注释没有序号，前端忽略即可。
 
-Gateway 与 OpenCode 直接通过原生 SSE/HTTP 通信。断线重连后读取原生持久化消息补齐完整正文、工具结果与用量，不能恢复丢失的每一段 token delta。Gateway 已持久化的 Web SSE 可以按 Last-Event-ID 重放。
+Gateway 与 Adapter 通过标准 HTTP/SSE 通信并使用请求内游标回放。Driver 从原生持久化消息补齐完整正文、工具结果与用量，不伪造断线丢失的 token delta。Gateway 已持久化的 Web SSE 仍按 Last-Event-ID 重放。
 
 ### 7.3 断线续传和去重
 
@@ -404,4 +404,4 @@ SSE 开始前的错误仍使用第 6 节的 HTTP 错误。开始发送后不能�
 
 此协议不是 `useChatRuntime` 默认接受的 UI Message Stream，assistant-ui 前端仍需要将 1.x 事件适配为 UI 消息。Gateway 的状态投影仅负责 2.x → 1.x 协议转换。
 
-上线时同步更新 Gateway、CU、插件、桶镜像和 frontend 配置；桶直接启动原生 OpenCode server，使用当前结构的桶记录和会话元数据。运行链路见 [渠道层说明](CHANNEL_GATEWAY.md)。
+上线时同步更新 Gateway、CU、插件、桶镜像和 frontend 配置；桶 Pod 入口启动 Adapter，Adapter 启动 Agent 子进程，使用当前结构的桶记录和会话元数据。运行链路见 [渠道层说明](CHANNEL_GATEWAY.md)。

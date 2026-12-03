@@ -75,7 +75,7 @@ def sync_frontend(frontend_id: str, assets: Assets, common_root: Path, source: S
                   *, config_path: Path | None = None, dry_run: bool = False,
                   log: Log = print) -> bool:
     root = checked_path(Path(common_root) / frontend_segment(frontend_id), common_root)
-    config_path = checked_path(config_path or root / "config/opencode-server.json", root / "config")
+    config_path = checked_path(config_path or root / "config/agent-resources.json", root / "config")
     skills = checked_path(root / "app/skills", root / "app")
     ok = True
     with nullcontext() if dry_run else frontend_lock(root):

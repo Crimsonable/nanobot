@@ -15,7 +15,9 @@ export async function publication(config: any, scope: any, files: any[], context
 }
 
 async function publish(config: any, scope: any, files: any[], context: any) {
-  const gateway = config.gateway_url, bucket = config.bucket_id
+  const adapter = config.adapter_callback_url
+  const token = process.env.ADAPTER_CALLBACK_TOKEN
+  if (!adapter || !token) throw new Error("Adapter callback is not configured")
   const root = path.join(config.state_root, "publications"), python = process.env.PYTHON_BINARY ?? "/usr/local/bin/python"
   const owner = scope.owner, rootSession = scope.root_session, requestID = scope.request_id, policy = scope.policy
   if ((policy.session.tools.publish_attachment ?? policy.session.default_tools) !== true ||
@@ -49,17 +51,17 @@ async function publish(config: any, scope: any, files: any[], context: any) {
   })
   const published = []
   for (const attachment of attachments) {
-    const url = new URL(`/internal/attachments/${[owner.frontend_id,requestID,attachment.attachment_id].map(encodeURIComponent).join("/")}`,gateway)
+    const url = new URL(`/v1/requests/${encodeURIComponent(requestID)}/artifacts/${encodeURIComponent(attachment.attachment_id)}`,adapter)
     for (const name of ["filename","content_type","sha256"]) url.searchParams.set(name,attachment[name])
     const input = fs.createReadStream(attachment.path)
     try {
-      const response = await fetch(url,{method:"POST", headers:{"x-bucket-id":bucket,
+      const response = await fetch(url,{method:"POST", headers:{"authorization":`Bearer ${token}`,
         "x-root-session-id":rootSession!,"content-type":"application/octet-stream"},
         body:input as any, duplex:"half", signal} as any)
-      if (!response.ok) throw new Error(`Gateway upload rejected: ${response.status}`)
+      if (!response.ok) throw new Error(`Adapter upload rejected: ${response.status}`)
       const result = await response.json()
       for (const name of ["attachment_id","filename","size","sha256"])
-        if (result[name] !== attachment[name]) throw new Error("Gateway returned a different attachment")
+        if (result[name] !== attachment[name]) throw new Error("Adapter returned a different attachment")
       published.push(result)
     } finally {input.destroy()}
   }

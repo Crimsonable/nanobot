@@ -4,7 +4,11 @@ import time
 
 import httpx
 
-from agent_backend.config import BucketSettings
+from agent_backend.config import BucketSettings, BucketConfig
+from agent_backend.adapter_client import AdapterClient
+from agent_backend.models import digest
+from agent_adapter.drivers.opencode.driver import OpenCodeDriver
+from agent_adapter.server import create_app
 
 
 class FakeNative:
@@ -18,7 +22,7 @@ class FakeNative:
         )
 
     def respond(self, request):
-        sid = request.url.path.split("/")[3]
+        sid = request.url.path.split("/")[3] if len(request.url.path.split("/")) > 3 else ""
         if request.url.path.endswith("/message"):
             return httpx.Response(
                 200, json={"data": list(reversed(self.history.get(sid, []))), "cursor": {}}
@@ -28,6 +32,9 @@ class FakeNative:
         return httpx.Response(404)
 
     async def session(self, sid):
+        if sid not in self.sessions:
+            response = httpx.Response(404, request=httpx.Request("GET", "http://native/api/session/" + sid))
+            response.raise_for_status()
         return self.sessions[sid]
 
     async def ready(self):
@@ -103,9 +110,10 @@ class FakeNative:
         self.history.pop(sid, None)
 
     def answer(self, row, text="done", *, idle=True, error=None, title="Generated conversation title"):
-        sid, mid = row["native"]["session_id"], row["native"]["message_id"]
+        sid, mid = row["submit"]["session_id"], message_id(row)
         if title is not None:
             self.sessions[sid].setdefault("title", title)
+        before = len(self.history[sid])
         self.history[sid].append(
             {
                 "id": mid + "answer",
@@ -134,6 +142,14 @@ class FakeNative:
                 }
             )
 
+        # Place this response before the next queued input, matching a consumed turn.
+        added = self.history[sid][before:]
+        del self.history[sid][before:]
+        start = next(i for i, m in enumerate(self.history[sid]) if m["id"] == mid)
+        end = next((i for i in range(start + 1, len(self.history[sid]))
+                    if self.history[sid][i]["type"] == "user"), len(self.history[sid]))
+        self.history[sid][end:end] = added
+
 
 class FakeManager:
     def __init__(self, service):
@@ -156,7 +172,7 @@ class FakeManager:
         self.missing.discard(bucket_id)
 
     async def endpoint(self, bucket_id, frontend_id, password):
-        return {"url": "http://" + bucket_id, "password": password}
+        return {"url": "http://" + bucket_id, "token": "test"}
 
     async def scale(self, bucket_id, replicas):
         if self.fail_stop:
@@ -164,11 +180,55 @@ class FakeManager:
         self.scaled.append((bucket_id, replicas))
 
     async def client(self, bucket_id):
-        return (
-            self.natives.setdefault(bucket_id, FakeNative())
-            if bucket_id not in self.natives
-            else self.natives[bucket_id]
-        )
+        if bucket_id not in self.natives:
+            bucket = self.service.db.get("bucket", bucket_id)
+            settings = self.service.config.bucket_templates[bucket["frontend_id"]].model_dump()
+            settings.update(state_root=self.service.config.state_root / "adapters" / bucket_id,
+                frontend_id=bucket["frontend_id"], bucket_id=bucket_id,
+                behavior=bucket["behavior"], owner=bucket["owner"])
+            self.natives[bucket_id] = LocalAdapter(BucketConfig(**settings))
+        return self.natives[bucket_id]
+
+
+def message_id(row):
+    return "msg_" + digest(row["request_id"])[:32]
+
+
+class LocalAdapter(AdapterClient):
+    """Use real Adapter HTTP and OpenCode driver with a deterministic native transport."""
+    def __init__(self, config):
+        self.native = FakeNative()
+        self.driver = OpenCodeDriver(config, "callback", native=self.native)
+        self.app = create_app(config, "test", driver=self.driver)
+        self.service = self.app.state.service
+        self.service.watch = lambda rid: None  # Tests advance the worker explicitly.
+        self.http = httpx.AsyncClient(base_url="http://adapter", transport=httpx.ASGITransport(app=self.app),
+            headers={"Authorization": "Bearer test"})
+        self.closed = False
+
+    def __getattr__(self, name):
+        return getattr(self.native, name)
+
+    def __setattr__(self, name, value):
+        if name in {"active", "jobs"}:
+            setattr(self.native, name, value)
+        else:
+            object.__setattr__(self, name, value)
+
+    async def submit(self, submit, model=None):
+        result = await super().submit(submit, model)
+        await self.service.poll(submit["request_id"])
+        return result
+
+    async def events(self, rid, after=0):
+        await self.service.poll(rid)
+        return await super().events(rid, after)
+
+    async def close(self):
+        if not self.closed:
+            self.closed = True
+            await self.http.aclose()
+            await self.service.close()
 
 
 def configure_pool(service):
@@ -194,7 +254,7 @@ def register_bucket(service, bucket_id="b", frontend_id="web"):
             "behavior": "pool",
             "owner": None,
             "status": "running",
-            "opencode": {"url": "http://" + bucket_id, "password": "test"},
+            "adapter": {"url": "http://" + bucket_id, "token": "test"},
             "password": "test",
             "last_active_at": time.time(),
         },

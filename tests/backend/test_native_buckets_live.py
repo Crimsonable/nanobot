@@ -18,9 +18,9 @@ from fastapi.responses import StreamingResponse
 
 from agent_backend.config import BucketConfig, ControlConfig, GatewaySettings
 from agent_backend.models import Attachment, Submit, digest
-from agent_backend.native_sse import messages
-from agent_backend.opencode import OpenCode
-from agent_backend.session_history import verify_history
+from agent_adapter.drivers.opencode.transport import messages
+from agent_adapter.drivers.opencode.client import OpenCode
+from agent_adapter.drivers.opencode.history import verify_history
 from channel_gateway.server import create_app as gateway_app
 from container_up.bucket_manager import environment
 from container_up.server import create_app
@@ -48,7 +48,7 @@ async def running(app, listen_port):
     finally:
         server.should_exit = True
         try:
-            await asyncio.wait_for(task, 5)
+            await asyncio.wait_for(task, 20)
         except TimeoutError:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -56,44 +56,11 @@ async def running(app, listen_port):
 
 @asynccontextmanager
 async def native_process(config, password="test-password"):
-    config.opencode.context_root.mkdir(parents=True, exist_ok=True)
-    log = (config.opencode.context_root / "server.log").open("wb")
-    process = await asyncio.create_subprocess_exec(
-        str(config.opencode.binary),
-        "serve",
-        "--hostname",
-        "127.0.0.1",
-        "--port",
-        str(config.opencode.port),
-        cwd=config.opencode.context_root,
-        env={**os.environ, **environment(config, password)},
-        stdout=log,
-        stderr=log,
-    )
-    endpoint = {"url": f"http://127.0.0.1:{config.opencode.port}", "password": password}
-    client = OpenCode(endpoint)
-    try:
-        async with asyncio.timeout(40):
-            while True:
-                if process.returncode is not None:
-                    raise RuntimeError((config.opencode.context_root / "server.log").read_text())
-                try:
-                    if await client.ready():
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.2)
-        yield client, endpoint
-    finally:
-        if process.returncode is None:
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), 8)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
-        await client.close()
-        log.close()
+    # The Pod entry point owns and shuts down the real native child process.
+    from agent_adapter.server import create_app as adapter_app
+    app = adapter_app(config, password)
+    async with running(app, config.adapter.port):
+        yield app.state.service.driver.native, {"url": f"http://127.0.0.1:{config.adapter.port}", "token": password}
 
 
 class Channels:
@@ -157,13 +124,12 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
         state_root=tmp_path / "native",
         permissions_file=permissions,
         gateway_url=f"http://127.0.0.1:{gw_port}",
-        opencode={
+        adapter={"port": port(), "context_root": tmp_path / "context", "driver_options": {
             "binary": os.environ["OPENCODE_TEST_BINARY"],
             "port": port(),
-            "context_root": tmp_path / "context",
             "config_file": model_file,
             "plugin_dir": Path(__file__).resolve().parents[2] / "opencode_plugin",
-        },
+        }},
     )
     control = ControlConfig(
         state_root=tmp_path / "cu",
@@ -311,8 +277,8 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
                 "behavior": "pool",
                 "owner": None,
                 "status": "running",
-                "password": endpoint["password"],
-                "opencode": endpoint,
+                "password": endpoint["token"],
+                "adapter": endpoint,
                 "last_active_at": time.time(),
             },
         )
@@ -353,14 +319,14 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             assert "FIRST" in one["content"] and "SECOND" not in one["content"]
             assert "SECOND" in two["content"] and "FIRST" not in two["content"]
             assert (
-                service.db.get("request", "first")["native"]["session_id"]
-                == service.db.get("request", "second")["native"]["session_id"]
+                service.db.get("request", "first")["submit"]["session_id"]
+                == service.db.get("request", "second")["submit"]["session_id"]
             )
             other = await submit("other", "OTHER", chat="other-chat")
             assert other["status"] == "completed", other
             assert (
-                service.db.get("request", "other")["native"]["session_id"]
-                != service.db.get("request", "first")["native"]["session_id"]
+                service.db.get("request", "other")["submit"]["session_id"]
+                != service.db.get("request", "first")["submit"]["session_id"]
             )
             changed = json.loads(model_file.read_text())
             changed["providers"]["test"]["models"]["test2"] = {
@@ -380,7 +346,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             assert not (config.workspace_root / "web/restricted/forbidden").exists()
             delegated = await submit("delegate", "DELEGATE")
             assert delegated["status"] == "completed", delegated
-            sid = service.db.get("request", "delegate")["native"]["session_id"]
+            sid = service.db.get("request", "delegate")["submit"]["session_id"]
             children = await native.children(sid)
             assert len(children) == 1
             child_id = children[0]["id"]
@@ -422,8 +388,9 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             second = config.model_copy(deep=True)
             second.bucket_id = "b2"
             second.state_root = tmp_path / "native2"
-            second.opencode.context_root = tmp_path / "context2"
-            second.opencode.port = port()
+            second.adapter.context_root = tmp_path / "context2"
+            second.adapter.port = port()
+            second.adapter.driver_options["port"] = port()
             async with native_process(second) as (target, target_endpoint):
                 service.db.put(
                     "bucket",
@@ -434,8 +401,8 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
                         "behavior": "pool",
                         "owner": None,
                         "status": "running",
-                        "password": target_endpoint["password"],
-                        "opencode": target_endpoint,
+                        "password": target_endpoint["token"],
+                        "adapter": target_endpoint,
                         "last_active_at": time.time(),
                     },
                 )

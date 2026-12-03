@@ -40,7 +40,7 @@ export GATEWAY_URL="http://${NODE_IP}:30081"
 | --- | --- | --- | --- | --- |
 | Channel Gateway | 必需 | `container-up` Pod 的 `gateway` 容器；`python -m channel_gateway` | `channel-gateway:8000` → 容器 8000 | 正式 **30080** / 示例 **30081** |
 | CU 调度服务 | 必需 | 同一 Pod 的 `control` 容器；`python -m container_up` | `container-up:8000` → 容器 8001；Gateway 走 `127.0.0.1:8001` | 无 |
-| OpenCode bucket | 必需，自动创建 | CU 收到请求后创建 `opencode-bucket-*`；运行 `opencode serve` | Pod IP 的 **4096** | 无 |
+| OpenCode bucket | 必需，自动创建 | CU 收到请求后创建 `opencode-bucket-*`；入口运行 Adapter，Adapter 启动 Agent 子进程 | Pod IP 的 **4096** | 无 |
 | 模型服务 | 必需，外部提供 | 在 frontend 的 `opencode-server.json` 配置地址与凭据 | 按模型地址 | 本项目不部署 |
 | asset-sync | **必需，Skill / MCP 同步** | 复用 `agent-container-up` 镜像，CronJob / Job 执行 `python -m asset_sync` | 无 | 无 |
 
@@ -83,7 +83,7 @@ Pod Ready 只验证服务就绪；模型调用、会话和附件需做[业务验
 | --- | --- |
 | Gateway（渠道、回复、会话过程） | `kubectl -n "$NS" logs -f deployment/container-up -c gateway --tail=100 --timestamps` |
 | CU（调度、建桶、请求状态） | `kubectl -n "$NS" logs -f deployment/container-up -c control --tail=100 --timestamps` |
-| 全部 bucket（OpenCode 原生日志） | `kubectl -n "$NS" logs -f -l app=opencode-bucket -c opencode --prefix=true --timestamps --tail=100 --max-log-requests=20` |
+| 全部 bucket（Adapter / Agent 日志） | `kubectl -n "$NS" logs -f -l app=opencode-bucket -c adapter --prefix=true --timestamps --tail=100 --max-log-requests=20` |
 | 同步 Job | `kubectl -n "$NS" logs -f "job/$JOB"`（`JOB` 由下一节创建） |
 | 上次崩溃 | `kubectl -n "$NS" logs "$POD" --all-containers=true --previous --tail=200`（先设置实际 Pod 名） |
 | 调度与挂载事件 | `kubectl -n "$NS" get events --sort-by=.metadata.creationTimestamp` |
@@ -196,7 +196,7 @@ kubectl -n "$NS" get pods -l app=opencode-bucket -o wide
 export BUCKET_POD=REPLACE_WITH_POOL_BUCKET_POD
 export FE=web-test
 export USER_DIR=REPLACE_WITH_EXISTING_USER_DIRECTORY
-kubectl -n "$NS" exec -i "$BUCKET_POD" -c opencode -- sh -eu -s -- "$FE" "$USER_DIR" <<'SH'
+kubectl -n "$NS" exec -i "$BUCKET_POD" -c adapter -- sh -eu -s -- "$FE" "$USER_DIR" <<'SH'
 workspace="/mnt/env/workspaces/$1/$2"
 public="/mnt/common/$1/app"
 id

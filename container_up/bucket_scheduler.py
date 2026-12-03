@@ -19,7 +19,7 @@ from agent_backend.config import (
 )
 from agent_backend.journal import Journal
 from agent_backend.models import Identity, Submit, session_key
-from agent_backend.opencode import OpenCode
+from agent_backend.adapter_client import AdapterClient
 from agent_backend.session_history import SessionBusyError
 from agent_backend.workspaces import workspace_path
 from container_up.bucket_manager import BucketManager, BucketMissingError
@@ -32,7 +32,7 @@ class BucketScheduler:
     def __init__(self, config: ControlConfig, db: Journal, interrupt_requests: Callable[[str], None]):
         self.config = config
         self.db = db
-        self.clients: dict[str, tuple[dict, OpenCode]] = {}
+        self.clients: dict[str, tuple[dict, AdapterClient]] = {}
         self.interrupt_requests = interrupt_requests
         self.manager = BucketManager(config, db)
         self.start_locks: dict[str, asyncio.Lock] = {}
@@ -54,18 +54,18 @@ class BucketScheduler:
 
     def connected(self, bucket_id: str) -> bool:
         bucket = self.db.get("bucket", bucket_id)
-        return bool(bucket and bucket.get("opencode") and bucket["status"] == "running")
+        return bool(bucket and bucket.get("adapter") and bucket["status"] == "running")
 
-    async def client(self, bucket_id: str) -> OpenCode:
-        endpoint = self.db.get("bucket", bucket_id).get("opencode")
+    async def client(self, bucket_id: str) -> AdapterClient:
+        endpoint = self.db.get("bucket", bucket_id).get("adapter")
         if not endpoint:
             await self.ready(bucket_id, recover=True)
-            endpoint = self.db.get("bucket", bucket_id)["opencode"]
+            endpoint = self.db.get("bucket", bucket_id)["adapter"]
         current = self.clients.get(bucket_id)
         if not current or current[0] != endpoint:
             if current:
                 await current[1].close()
-            current = (endpoint, OpenCode(endpoint))
+            current = (endpoint, AdapterClient(endpoint))
             self.clients[bucket_id] = current
         return current[1]
 
@@ -193,13 +193,13 @@ class BucketScheduler:
                     raise BucketMissingError(bucket_id)
                 bucket = {**self.db.get("bucket", bucket_id), "status": "creating"}
                 self.db.put("bucket", bucket_id, bucket)
-            if bucket["status"] != "running" or not bucket.get("opencode"):
+            if bucket["status"] != "running" or not bucket.get("adapter"):
                 await self.manager.ensure(bucket_id, bucket["frontend_id"], bucket["password"],
                                           allow_create=bucket["status"] == "creating")
             while True:
                 endpoint = await self.manager.endpoint(bucket_id, bucket["frontend_id"], bucket["password"])
                 if endpoint:
-                    self.db.put("bucket", bucket_id, {**self.db.get("bucket", bucket_id), "opencode": endpoint})
+                    self.db.put("bucket", bucket_id, {**self.db.get("bucket", bucket_id), "adapter": endpoint})
                     try:
                         if await (await self.client(bucket_id)).ready():
                             break
@@ -210,7 +210,7 @@ class BucketScheduler:
 
     async def missing(self, bucket_id: str):
         bucket = self.db.get("bucket", bucket_id)
-        self.db.put("bucket", bucket_id, {**bucket, "status": "missing", "opencode": None})
+        self.db.put("bucket", bucket_id, {**bucket, "status": "missing", "adapter": None})
         await self.manager.wait_stopped(bucket_id)
         self.interrupt_requests(bucket_id)
         self.stopped.setdefault(bucket_id, asyncio.Event()).set()
@@ -267,9 +267,7 @@ class BucketScheduler:
                 await self.missing(bucket_id)
                 continue
             client = await self.client(bucket_id)
-            if (await client.call("GET", "/api/session/active"))["data"]:
-                continue
-            if (await client.call("GET", "/api/experimental/job"))["data"]:
+            if (await client.status())["busy"]:
                 continue
             await self.manager.scale(bucket_id, 0)
             bucket = self.db.get("bucket", bucket_id)

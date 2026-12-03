@@ -21,11 +21,10 @@ async def system(tmp_path):
     control = LocalControl(config)
     channels = SimpleNamespace(deliver=AsyncMock(), parsers={})
     app = create_app(config, GatewaySettings(state_root=tmp_path / "gw"), channels, control)
-    native = await control.service.pool.client("b")
-    app.state.service.native.watch = Mock()
-    app.state.service.native.connection = AsyncMock(
-        return_value={"http": native.http, "native": native, "events": []}
-    )
+    adapter = await control.service.pool.client("b")
+    native = adapter.native
+    app.state.service.backend.watch = Mock()
+    app.state.service.backend.client = control.service.pool.client
     yield app, control.service, native
     app.state.service.db.close()
     await control.close()
@@ -48,7 +47,7 @@ async def accept(system, request_id="r", sync=False, stream=False):
 
 async def answer(system, request_id="r", **kwargs):
     system[2].answer(system[1].db.get("request", request_id), **kwargs)
-    await system[0].state.service.native.poll(request_id)
+    await system[0].state.service.backend.poll(request_id)
 
 
 @pytest.mark.asyncio
@@ -60,7 +59,7 @@ async def test_direct_native_reply_and_output_ack(system):
     row = gw.db.get("request", "r")
     assert row["result"]["content"] == "done" and row["result"]["usage"]["output_tokens"] == 4
     assert cu.pool.busy("b") and not cu.db.get("request", "r").get("result")
-    assert await gw.native.poll("r")
+    assert await gw.backend.poll("r")
     assert not cu.pool.busy("b")
     assert cu.db.get("request", "r")["result"] == {
         "request_id": "r",
@@ -118,12 +117,12 @@ async def test_gateway_keeps_request_pending_while_mode_switch_waits_for_old_out
         # Collect through the ordinary gateway path, using the existing local control transport.
         gw.control = original
         await answer(system, "old")
-        await gw.native.poll("old")
+        await gw.backend.poll("old")
         gw.control = remote
         await gw.dispatch(gw.db.get("request", "new"))
         row = gw.db.get("request", "new")
         assert row["bucket_id"].startswith("opencode-user-") and "rejected" not in row
-        assert cu.db.get("request", "new")["native"]["session_id"] == cu.db.get("request", "old")["native"]["session_id"]
+        assert cu.db.get("request", "new")["submit"]["session_id"] == cu.db.get("request", "old")["submit"]["session_id"]
     finally:
         gw.control = original
         await remote.close()
@@ -139,15 +138,15 @@ async def test_snapshot_disconnect_retries_and_ack_failure_never_rebuilds_final(
     async with httpx.AsyncClient(
         base_url="http://native", transport=httpx.MockTransport(lambda _: httpx.Response(503))
     ) as bad:
-        gw.native.connection.return_value = {"http": bad, "native": native, "events": []}
+        native.http = bad
         with pytest.raises(httpx.HTTPStatusError):
-            await gw.native.poll("r")
+            await gw.backend.poll("r")
     assert not gw.db.get("request", "r").get("result")
-    gw.native.connection.return_value = {"http": original, "native": native, "events": []}
-    await gw.native.poll("r")
+    native.http = original
+    await gw.backend.poll("r")
     gw.control.collected = AsyncMock(side_effect=httpx.ConnectError("offline"))
     with pytest.raises(httpx.ConnectError):
-        await gw.native.poll("r")
+        await gw.backend.poll("r")
     assert cu.pool.busy("b") and gw.db.get("request", "r")["result"]["content"] == "done"
 
 
@@ -160,7 +159,7 @@ async def test_background_jobs_delay_final_response(system):
     await answer(system)
     assert not gw.db.get("request", "r").get("result")
     native.jobs = []
-    await gw.native.poll("r")
+    await gw.backend.poll("r")
     assert gw.db.get("request", "r")["result"]["status"] == "completed"
 
 
@@ -174,10 +173,10 @@ async def test_restart_recovers_snapshot_without_duplicate_usage_or_stream_event
     before = gw.streams.last_seq("r")
     gw.db.close()
     gw.db = Journal(gw.settings.state_root / "gateway.sqlite")
-    gw.native.db = gw.artifacts.journal = gw.db
+    gw.backend.db = gw.artifacts.journal = gw.db
     gw.streams = RequestStreams(gw.db)
     native.active = False
-    await gw.native.poll("r")
+    await gw.backend.poll("r")
     assert gw.streams.last_seq("r") == before + 1
     assert gw.db.get("request", "r")["result"]["usage"]["output_tokens"] == 4
 
@@ -188,10 +187,10 @@ async def test_missing_bucket_finishes_without_native_connection(system):
     gw = app.state.service
     await accept(system)
     await cu.pool.missing("b")
-    gw.native.connection = AsyncMock(
+    gw.backend.client = AsyncMock(
         side_effect=AssertionError("missing bucket must not be queried")
     )
-    await gw.native.poll("r")
+    await gw.backend.poll("r")
     assert gw.db.get("request", "r")["result"]["error"] == "BUCKET_MISSING_EXECUTION_INTERRUPTED"
 
 

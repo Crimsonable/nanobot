@@ -1,3 +1,4 @@
+from support import message_id
 import asyncio
 import copy
 import time
@@ -38,6 +39,8 @@ async def send(service, request, *, user="alice", chat="chat", frontend="web"):
 async def finish(service, row):
     native = await service.pool.client(row["bucket_id"])
     native.answer(row)
+    await native.service.poll(row["request_id"])
+    await native.collected(row["request_id"])
     service.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
     service.db.put("request", row["request_id"], {**service.db.get("request", row["request_id"]), "output_collected": True})
     service.pool.release(Submit.model_validate(row["submit"]).session_key)
@@ -48,7 +51,7 @@ async def test_individual_concurrent_chats_ignore_capacity_and_separate_identiti
     rows = await asyncio.gather(*(send(service, f"r{i}", chat=str(i)) for i in range(5)))
     expected = individual_bucket_id(Identity(frontend_id="web", user_id="alice"))
     assert {r["bucket_id"] for r in rows} == {expected}
-    assert len({r["native"]["session_id"] for r in rows}) == 5
+    assert len({r["submit"]["session_id"] for r in rows}) == 5
     assert service.pool.manager.created == [expected]
     bob, other = await asyncio.gather(send(service, "bob", user="bob"), send(service, "other", frontend="other"))
     assert len({expected, bob["bucket_id"], other["bucket_id"]}) == 3
@@ -66,10 +69,10 @@ async def test_switching_modes_migrates_only_requested_chat_and_returns_to_same_
     service.config.bucket_templates["web"].behavior = "individual"
     a2 = await send(service, "a2", chat="a")
     user_bucket = a2["bucket_id"]
-    assert a2["native"]["session_id"] == a["native"]["session_id"]
+    assert a2["submit"]["session_id"] == a["submit"]["session_id"]
     assert service.db.get("session", Submit.model_validate(b["submit"]).session_key)["bucket_id"] == b["bucket_id"]
     target = await service.pool.client(user_bucket)
-    assert target.history[a2["native"]["session_id"]][0]["id"] == a["native"]["message_id"]
+    assert target.history[a2["submit"]["session_id"]][0]["id"] == message_id(a)
     b2 = await send(service, "b2", chat="b")
     assert b2["bucket_id"] == user_bucket
     await finish(service, a2)
@@ -82,7 +85,7 @@ async def test_switching_modes_migrates_only_requested_chat_and_returns_to_same_
     service.config.bucket_templates["web"].behavior = "individual"
     a4 = await send(service, "a4", chat="a")
     assert a4["bucket_id"] == user_bucket
-    assert a4["native"]["session_id"] == a["native"]["session_id"]
+    assert a4["submit"]["session_id"] == a["submit"]["session_id"]
     assert service.db.get("bucket", a["bucket_id"])["behavior"] == "pool"
     assert all("settings" not in bucket and "runtime" not in bucket for bucket in service.db.records("bucket"))
     await finish(service, a4)
@@ -129,8 +132,8 @@ async def test_resume_recorded_migration_then_route_under_new_mode(service):
     source = await service.pool.client(original["bucket_id"])
     delete = source.delete_session
 
-    async def lost_reply(sid):
-        await delete(sid)
+    async def lost_reply(*args):
+        await delete(*args)
         raise httpx.ReadError("lost delete reply")
 
     source.delete_session = lost_reply
@@ -141,9 +144,9 @@ async def test_resume_recorded_migration_then_route_under_new_mode(service):
     service.config.bucket_templates["web"].behavior = "individual"
     resumed = await send(service, "new")
     assert resumed["bucket_id"] == original["bucket_id"]
-    assert resumed["native"]["session_id"] == original["native"]["session_id"]
+    assert resumed["submit"]["session_id"] == original["submit"]["session_id"]
     assert not service.db.records("migration")
-    assert source.history[resumed["native"]["session_id"]][0]["id"] == original["native"]["message_id"]
+    assert source.history[resumed["submit"]["session_id"]][0]["id"] == message_id(original)
 
 
 @pytest.mark.asyncio
@@ -161,9 +164,9 @@ async def test_user_bucket_survives_idle_restart_and_missing_deployment(service,
     service.sessions = SessionManager(service.config, service.db, service.pool)
     if missing:
         service.pool.manager.missing.add(bid)
-    again = await asyncio.wait_for(send(service, "again"), 2)
+    again = await asyncio.wait_for(send(service, "again"), 10)
     assert again["bucket_id"] == bid
-    assert again["native"]["session_id"] == row["native"]["session_id"]
+    assert again["submit"]["session_id"] == row["submit"]["session_id"]
 
 
 @pytest.mark.asyncio

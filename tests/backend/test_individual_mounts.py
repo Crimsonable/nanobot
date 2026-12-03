@@ -43,7 +43,7 @@ def test_individual_mounts_only_user_and_bucket_data_with_native_shell_config(se
                                    "subPath": "workspaces/web/alice", "readOnly": True}
     assert mounts["data"]["mountPath"] == f"/data/runtime/web/{bid}"
     assert mounts["data"]["subPath"] == f"runtime/web/{bid}"
-    assert mounts["source"]["mountPath"] == "/mnt/source/opencode_plugin"
+    assert mounts["source"]["mountPath"] == "/mnt/source"
     assert mounts["source"]["readOnly"]
     assert mounts["shared-docs"]["subPath"] == "shared/docs"
     assert mounts["shared-docs"]["readOnly"]
@@ -91,10 +91,10 @@ users:
 def test_bucket_deployment_keeps_its_mode_but_reads_current_frontend_configuration(setup):
     manager, db, owner, bid, _ = setup
     manager.config.bucket_templates["web"].behavior = "pool"
-    manager.config.bucket_templates["web"].opencode.port = 8888
+    manager.config.bucket_templates["web"].adapter.port = 8888
     runtime = manager.runtime(bid, "web")
     assert runtime.behavior == "individual" and runtime.owner == owner
-    assert runtime.opencode.port == 8888
+    assert runtime.adapter.port == 8888
     old = "opencode-bucket-web-0123456789ab"
     db.put("bucket", old, {"bucket_id": old, "frontend_id": "web", "behavior": "pool", "owner": None})
     manager.config.bucket_templates["web"].behavior = "individual"
@@ -109,7 +109,7 @@ async def test_native_endpoint_checks_owner_and_uses_bucket_port(setup):
     metadata = {**body["metadata"], "uid": "generation"}
     manager.request = AsyncMock(return_value=httpx.Response(200, request=httpx.Request("GET", "http://kubernetes/pods"), json={"items": [
         {"metadata": metadata, "spec": body["spec"]["template"]["spec"], "status": {"phase": "Running", "podIP": "10.0.0.2"}}]}))
-    manager.config.bucket_templates["web"].opencode.port = 8888
+    manager.config.bucket_templates["web"].adapter.port = 8888
     assert (await manager.endpoint(bid, "web", "test"))["url"] == "http://10.0.0.2:4096"
     metadata["annotations"]["opencode.io/owner"] = "foreign-owner"
     manager.request = AsyncMock(return_value=httpx.Response(200, request=httpx.Request("GET", "http://kubernetes/pods"), json={"items": [
@@ -169,7 +169,7 @@ def test_manifest_upgrade_keeps_individual_owner_after_mode_switch(setup):
     current = manager.deployment(bid, "web", "test")
     current["spec"]["replicas"] = 0
     settings = manager.config.bucket_templates["web"].model_dump()
-    settings.update(behavior="pool", opencode={"port": 8888})
+    settings.update(behavior="pool", adapter={"port": 8888})
     config = FrontendsConfig(frontends=[{"frontend_id": "web", "provider": "web", "bucket": settings}])
     policy.write_text('{"defaults": {"filesystem": {"workspace": "read_write"}}}')
     result = render(config, {"items": [current]})["items"][0]

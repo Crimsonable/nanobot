@@ -26,13 +26,14 @@ test = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.9", "Pillow>=11", "Jinja2>
 [project.scripts]
 channel-gateway = "channel_gateway.__main__:main"
 container-up = "container_up.__main__:main"
+agent-adapter = "agent_adapter.__main__:main"
 
 [build-system]
 requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["channel_gateway*", "agent_backend*", "container_up*", "asset_sync*"]
+include = ["channel_gateway*", "agent_backend*", "agent_adapter*", "container_up*", "asset_sync*"]
 
 [tool.ruff]
 line-length = 100
@@ -44,8 +45,9 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.coverage.run]
-source = ["agent_backend", "channel_gateway", "container_up"]
+source = ["agent_backend", "agent_adapter", "channel_gateway", "container_up"]
 omit = ["tests/*"]

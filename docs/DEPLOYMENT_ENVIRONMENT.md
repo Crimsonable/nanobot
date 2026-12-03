@@ -17,7 +17,7 @@
 | --- | --- |
 | 操作机 / 业务方 → 节点 | Gateway 正式 30080、示例 30081；扩展服务端口见[可选服务组件表](DEPLOYMENT_OPTIONAL_SERVICES.md#1-组件与端口) |
 | CU → Kubernetes API | 动态创建、调度 bucket |
-| CU / Gateway → bucket Pod IP | OpenCode 原生 HTTP/SSE，默认 4096 |
+| CU / Gateway → bucket Pod IP | Agent Adapter HTTP/SSE，默认 4096 |
 | bucket → CU / Gateway、模型、附件 URL、MCP | 内部控制、模型执行、工具与文件访问 |
 | Gateway → 渠道 API、回调、MinIO | 消息与附件投递 |
 | 同步 Job → 智诚平台 | 下载 Skill、读取 MCP 配置 |
@@ -179,7 +179,7 @@ cp k8s/backend_nfs/asset-sync.yaml /tmp/opencode-asset-sync.yaml
 | 文件 | 必填 / 核对项 |
 | --- | --- |
 | `frontends.json` | `frontend_id` 与目录/API 路径一致；删除不使用的示例 frontend |
-| `control.bucket_pool` | namespace、image、各 PVC、node_selector、opencode_host_path 与所选环境一致 |
+| `control.bucket_pool` | namespace、image、各 PVC、node_selector、engine_host_path 与所选环境一致 |
 | `frontends[].channel` | QXT / 飞书等实际渠道凭据 |
 | `frontends[].asset_sync` | 接收同步的 frontend 设为布尔值 `true`，首次部署至少启用一个；样板默认 false，必须调整 |
 | `frontends[].send_msg_url` | 业务方实际提供的异步回调地址 |

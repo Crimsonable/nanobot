@@ -1,4 +1,4 @@
-"""Native SSE framing and message access shared by the control client and Gateway."""
+"""Native SSE framing and message access private to the OpenCode driver."""
 import json
 from urllib.parse import quote
 

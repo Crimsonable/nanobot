@@ -18,7 +18,7 @@ from agent_backend.request_model import RequestModelStore, protect_model_validat
 from channel_gateway.artifact_service import ArtifactService
 from channel_gateway.channel_service import ChannelService
 from channel_gateway.event_stream import RequestStreams
-from channel_gateway.opencode import NativeGateway
+from channel_gateway.backend import BackendGateway
 from channel_gateway.workspace_jobs import WorkspaceJobs
 from channel_gateway.workspace_routes import install_workspace_routes
 from channel_gateway.workspace_service import WorkspaceService
@@ -72,7 +72,7 @@ class GatewayService:
         self.delivery_ready = asyncio.Event()
         self.completed: dict[str, asyncio.Event] = {}
         self.locks: dict[str, asyncio.Lock] = {}
-        self.native = NativeGateway(self)
+        self.backend = BackendGateway(self)
         self.workspaces = WorkspaceService(self)
         self.workspace_jobs = WorkspaceJobs(self.workspaces)
 
@@ -141,7 +141,7 @@ class GatewayService:
         self.db.put("request", row["request_id"], {**latest, "bucket_id": remote["bucket_id"],
                     "submit": remote["submit"]})
         await self.forward_cancel(row["request_id"])
-        self.native.watch(row["request_id"])
+        self.backend.watch(row["request_id"])
 
     async def forward_cancel(self, request_id):
         row = self.db.get("request", request_id)
@@ -161,7 +161,7 @@ class GatewayService:
                                 await self.dispatch(latest)
                             else:
                                 await self.forward_cancel(row["request_id"])
-                                self.native.watch(row["request_id"])
+                                self.backend.watch(row["request_id"])
                     except Exception:
                         log.warning("gateway submission pending request_id=%s", row["request_id"])
             await asyncio.sleep(1)
@@ -184,10 +184,10 @@ class GatewayService:
         if not row or row["frontend_id"] != frontend:
             raise HTTPException(404, "request not found")
         if not row.get("result") and row["bucket_id"]:
-            self.native.watch(request_id)
+            self.backend.watch(request_id)
         elif row.get("result") and not row.get("session_title"):
             try:
-                await self.native.refresh_title(row)
+                await self.backend.refresh_title(row)
             except (httpx.HTTPError, HTTPException, TimeoutError):
                 log.debug("session title unavailable request_id=%s", request_id)
             row = self.db.get("request", request_id)
@@ -201,7 +201,7 @@ class GatewayService:
         if not root_session:
             raise PermissionError("root session is required")
         remote = await self.control.request(frontend, request_id)
-        if remote["bucket_id"] != bucket_id or (remote.get("native") or {}).get("session_id") != root_session:
+        if remote["bucket_id"] != bucket_id or remote["submit"].get("session_id") != root_session:
             raise PermissionError("attachment request/session ownership mismatch")
         row = self.db.get("request", request_id)  # Cancellation may arrive during the CU query.
         if (row.get("result") or remote.get("result") or row.get("cancel_requested")
@@ -275,7 +275,7 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await service.workspace_jobs.close()
-            await service.native.close()
+            await service.backend.close()
             await service.channels.stop()
             await service.control.close()
             service.db.close()
@@ -316,6 +316,11 @@ def create_app(config: ControlConfig, settings: GatewaySettings, channels=None, 
             raise PermissionError("bucket identity is required")
         root_session = request.headers.get("x-root-session-id", "")
         row = await service.upload_request(frontend_id, request_id, bucket_id, root_session)
+        bucket = await service.control.bucket(bucket_id)
+        import secrets
+        expected = ((bucket or {}).get("adapter") or {}).get("token", "")
+        if not expected or not secrets.compare_digest(request.headers.get("x-adapter-token", "").encode(), expected.encode()):
+            raise HTTPException(401, "invalid adapter token")
         provider = config.frontends[frontend_id].provider
         log.info("attachment_upload stage=gateway event=start frontend_id=%s request_id=%s attachment_id=%s provider=%s filename=%r content_type=%r file_limit_bytes=%d",
                  frontend_id, request_id, attachment_id, provider, filename, content_type, config.limits.file_bytes)

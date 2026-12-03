@@ -21,7 +21,7 @@ def test_minimal_frontend_uses_deployment_defaults_without_bucket_credentials():
     assert config.control.port == 8001
     assert config.control.bucket_pool.namespace == "opencode-sv"
     assert config.control.bucket_pool.data_pvc == "opencode-data-pvc"
-    assert config.bucket.opencode.port == 4096
+    assert config.bucket.adapter.port == 4096
     assert config.bucket.workspace_root == Path("/mnt/env/workspaces")
     assert config.bucket.permissions_file == Path(
         "/mnt/common/{frontend_id}/config/user-permissions.yaml"
@@ -38,12 +38,12 @@ def test_default_values_can_still_be_overridden():
     raw = load_frontends(EXAMPLE).frontend("web-test").model_dump(mode="json")
     raw["control"].update(port=8100)
     raw["control"]["bucket_pool"].update(max_sessions_per_bucket=8, namespace="test")
-    raw["bucket"].update(limits={"file_bytes": 3000}, opencode={"port": 4106})
+    raw["bucket"].update(limits={"file_bytes": 3000}, adapter={"port": 4106})
     config = FrontendConfig.model_validate(raw)
     assert config.control.port == 8100
     assert config.control.bucket_pool.max_sessions_per_bucket == 8
     runtime = config.bucket_config(EXAMPLE, "opencode-bucket-web-test-0123456789ab")
-    assert runtime.opencode.port == 4106
+    assert runtime.adapter.port == 4106
     assert runtime.limits.file_bytes == 3000
 
 

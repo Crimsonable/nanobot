@@ -1,6 +1,8 @@
-"""Business session catalog and restartable transfers through native APIs."""
+"""Business session catalog and opaque transfers through the Agent protocol."""
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import httpx
@@ -8,13 +10,9 @@ import httpx
 from agent_backend.config import ControlConfig
 from agent_backend.journal import Journal
 from agent_backend.models import ExecutionStatus, Submit, uid
-from agent_backend.session_history import (
-    SessionBusyError,
-    check_owner,
-    read_history,
-    verify_history,
-    write_history,
-)
+from agent_backend.session_history import SessionBusyError
+from agent_backend.protocol import SessionArchive
+
 
 
 class SessionManager:
@@ -61,12 +59,13 @@ class SessionManager:
                 if exc.response.status_code != 404:
                     raise
                 if catalog["provisioned"]:
-                    raise RuntimeError("persisted native session history is missing") from exc
+                    raise RuntimeError("persisted session history is missing") from exc
                 self.record(submit, target_bucket, session_id, provisioned=False)
                 catalog = self.db.get("session", submit.session_key)
                 source_bucket = target_bucket
             else:
-                check_owner(info, submit.identity, submit.chat_id)
+                if info["owner"] != owner:
+                    raise PermissionError("session owner mismatch")
         if source_bucket != target_bucket or movement:
             await self.transfer(submit, catalog, target_bucket, workspace, movement)
         client = await self.pool.client(target_bucket)
@@ -89,37 +88,37 @@ class SessionManager:
             await self.pool.ready(target_bucket, recover=True)
             source, target = await self.pool.client(source_bucket), await self.pool.client(target_bucket)
             if movement["step"] == "export":
-                tree = await source.tree(session_id)
-                check_owner(tree[0], submit.identity, submit.chat_id)
                 pending = any(not r.get("output_collected") and Submit.model_validate(r["submit"]).session_key == submit.session_key
                               for r in self.db.records("request"))
-                if pending or not await source.idle(tree):
+                if pending:
                     self.db.delete("migration", submit.session_key)
                     raise SessionBusyError(source_bucket)
-                write_history(path, [await source.export_session(info["id"]) for info in tree])
+                try:
+                    archive = await source.export_session(session_id)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code == 409:
+                        self.db.delete("migration", submit.session_key)
+                        raise SessionBusyError(source_bucket) from exc
+                    raise
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_suffix(".tmp")
+                with temporary.open("w", encoding="utf-8") as stream:
+                    json.dump(archive, stream, ensure_ascii=False)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                temporary.replace(path)
                 movement = {**movement, "step": "import"}
                 self.db.put("migration", submit.session_key, movement)
-            history = read_history(path, session_id, submit.identity, submit.chat_id)
-            target_tree = await target.tree(session_id, missing_ok=True)
-            if target_tree and not await target.idle(target_tree):
-                raise RuntimeError("migration target has pending work")
-            for data in history:
-                expected = {**data, "info": {**data["info"], "location": {"directory": str(workspace)}}}
-                await target.import_session(expected, workspace)
-                verify_history(expected, await target.export_session(data["info"]["id"]))
-            source_tree = await source.tree(session_id, missing_ok=True)
-            if source_tree:
-                if not await source.idle(source_tree):
-                    raise RuntimeError("migration source has pending work")
-                expected_by_id = {data["info"]["id"]: data for data in history}
-                for info in source_tree:
-                    if info["id"] not in expected_by_id:
-                        raise RuntimeError("migration source tree changed")
-                    verify_history(expected_by_id[info["id"]], await source.export_session(info["id"]))
-            # Every descendant must survive readback before any source is deleted.
-            self.db.put("migration", submit.session_key, {**movement, "step": "delete"})
-            for data in reversed(history):
-                await source.delete_session(data["info"]["id"])
+            archive = SessionArchive.model_validate_json(path.read_text(encoding="utf-8")).model_dump(mode="json")
+            expected_owner = {**submit.identity.model_dump(), "identity_id": submit.identity.identity_id, "chat_id": submit.chat_id}
+            if archive["session_id"] != session_id or archive["owner"] != expected_owner:
+                raise PermissionError("session archive ownership mismatch")
+            await target.import_session(archive, workspace)
+            await target.verify_session(archive, workspace)
+            if movement["step"] != "delete":
+                await source.verify_session(archive, workspace)
+                self.db.put("migration", submit.session_key, {**movement, "step": "delete"})
+            await source.delete_session(archive, workspace)
             with self.db.transaction():
                 self.record(submit, target_bucket, session_id)
                 self.db.delete("migration", submit.session_key)

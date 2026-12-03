@@ -5,7 +5,7 @@
       "cors_origins": ["http://your-frontend:8090"]
     },
     "bucket_pool": {
-      "image": "agent-opencode:opencode-2.3.2-bwrap011",
+      "image": "agent-opencode:adapter-v1-opencode-2.3.2-bwrap011",
       "max_sessions_per_bucket": 16
     }
   },

@@ -1,0 +1,505 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent Protocol 1.0 / opencode-v1 event",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "message.updated"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "info"
+          ],
+          "properties": {
+            "info": {
+              "$ref": "opencode-v1-message.schema.json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "message.part.updated"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "part"
+          ],
+          "properties": {
+            "part": {
+              "$ref": "opencode-v1-part.schema.json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "message.part.delta"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "sessionID",
+            "messageID",
+            "partID",
+            "field",
+            "delta"
+          ],
+          "properties": {
+            "sessionID": {
+              "type": "string"
+            },
+            "messageID": {
+              "type": "string"
+            },
+            "partID": {
+              "type": "string"
+            },
+            "field": {
+              "type": "string"
+            },
+            "delta": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "session.status"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "sessionID",
+            "status"
+          ],
+          "properties": {
+            "sessionID": {
+              "type": "string"
+            },
+            "status": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "session.idle"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "sessionID"
+          ],
+          "properties": {
+            "sessionID": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "session.error"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "sessionID",
+            "error"
+          ],
+          "properties": {
+            "sessionID": {
+              "type": "string"
+            },
+            "error": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "session.compacted"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "sessionID"
+          ],
+          "properties": {
+            "sessionID": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "session.created"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "info"
+          ],
+          "properties": {
+            "info": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "session.updated"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "info"
+          ],
+          "properties": {
+            "info": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "session.deleted"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "info"
+          ],
+          "properties": {
+            "info": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "permission.asked"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "id",
+            "sessionID",
+            "permission",
+            "patterns",
+            "always",
+            "metadata"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "sessionID": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "patterns": {
+              "type": "array"
+            },
+            "always": {
+              "type": "array"
+            },
+            "metadata": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "permission.replied"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "sessionID"
+          ],
+          "properties": {
+            "sessionID": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "question.asked"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "id",
+            "sessionID",
+            "questions"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "sessionID": {
+              "type": "string"
+            },
+            "questions": {
+              "type": "array"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "question.replied"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "requestID",
+            "sessionID",
+            "answers"
+          ],
+          "properties": {
+            "requestID": {
+              "type": "string"
+            },
+            "sessionID": {
+              "type": "string"
+            },
+            "answers": {
+              "type": "array"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "const": "question.rejected"
+        },
+        "properties": {
+          "type": "object",
+          "required": [
+            "requestID",
+            "sessionID"
+          ],
+          "properties": {
+            "requestID": {
+              "type": "string"
+            },
+            "sessionID": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

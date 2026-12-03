@@ -2,7 +2,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from channel_gateway.legacy_events import translate
+from agent_adapter.drivers.opencode.events import translate
 
 
 def event(kind, **data):

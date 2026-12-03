@@ -5,7 +5,7 @@ from pathlib import Path
 
 import httpx
 
-from agent_backend.native_sse import messages
+from agent_adapter.drivers.opencode.transport import messages
 
 
 class OpenCode:

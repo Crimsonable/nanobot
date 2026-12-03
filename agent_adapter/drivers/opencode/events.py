@@ -1,7 +1,7 @@
 """V2 to V1 Web SSE projection; the only OpenCode version compatibility layer.
 
 State is scoped to a request/session and committed with its native event and SSE
-frames. Events without a V1 equivalent stay in the native audit log only.
+frames. Events without a V1 equivalent are not published.
 """
 from copy import deepcopy
 from hashlib import sha256

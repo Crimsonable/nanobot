@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
                 common = (args.common_root or frontend.bucket.common_root).absolute()
                 root = common / frontend_id
                 original_common = frontend.bucket.common_root.absolute()
-                configured = Path(frontend.bucket.opencode.config_file.as_posix().replace("{frontend_id}", frontend_id))
+                configured = Path(frontend.bucket.adapter.resources_file.as_posix().replace("{frontend_id}", frontend_id))
                 if configured.as_posix().startswith("/mnt/common/"):
                     configured = original_common / configured.relative_to("/mnt/common")
                 relative = configured.absolute().relative_to(original_common / frontend_id / "config")

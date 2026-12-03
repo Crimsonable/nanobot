@@ -1,0 +1,769 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent opencode-v1 message (frozen from @opencode/schema 2.3.2)",
+  "$ref": "#/$defs/SessionV1.Message",
+  "$defs": {
+    "Session.ID": {
+      "type": "string",
+      "pattern": "^ses"
+    },
+    "OutputFormatTextEncoded": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.JSONSchema": {
+      "type": "object"
+    },
+    "OutputFormatJsonSchemaEncoded": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "json_schema"
+          ]
+        },
+        "schema": {
+          "$ref": "#/$defs/SessionV1.JSONSchema"
+        },
+        "retryCount": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "schema"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.OutputFormat": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OutputFormatTextEncoded"
+        },
+        {
+          "$ref": "#/$defs/OutputFormatJsonSchemaEncoded"
+        }
+      ]
+    },
+    "FileDiff.LegacyInfo": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "patch": {
+          "type": "string"
+        },
+        "additions": {
+          "type": "number"
+        },
+        "deletions": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "added",
+            "deleted",
+            "modified"
+          ]
+        }
+      },
+      "required": [
+        "additions",
+        "deletions"
+      ],
+      "additionalProperties": true
+    },
+    "Provider.ID": {
+      "type": "string"
+    },
+    "SessionV1.UserMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "user"
+          ]
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": true
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionV1.OutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "body": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "diffs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/FileDiff.LegacyInfo"
+                  }
+                }
+              },
+              "required": [
+                "diffs"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "properties": {
+            "providerID": {
+              "$ref": "#/$defs/Provider.ID"
+            },
+            "modelID": {
+              "type": "string"
+            },
+            "variant": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "providerID",
+            "modelID"
+          ],
+          "additionalProperties": true
+        },
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "boolean"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "role",
+        "time",
+        "agent",
+        "model"
+      ],
+      "additionalProperties": true
+    },
+    "ProviderAuthError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "ProviderAuthError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "providerID": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "providerID",
+            "message"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "UnknownError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "UnknownError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "MessageOutputLengthError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "MessageOutputLengthError"
+          ]
+        },
+        "data": {
+          "not": {
+            "type": "null"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "MessageAbortedError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "MessageAbortedError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "StructuredOutputError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "StructuredOutputError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "retries": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "message",
+            "retries"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "ContextOverflowError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "ContextOverflowError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "responseBody": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "ContentFilterError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "ContentFilterError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "APIError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "APIError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "statusCode": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "isRetryable": {
+              "type": "boolean"
+            },
+            "responseHeaders": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "responseBody": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "metadata": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "message",
+            "isRetryable"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.AssistantMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "assistant"
+          ]
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "completed": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": true
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthError"
+            },
+            {
+              "$ref": "#/$defs/UnknownError"
+            },
+            {
+              "$ref": "#/$defs/MessageOutputLengthError"
+            },
+            {
+              "$ref": "#/$defs/MessageAbortedError"
+            },
+            {
+              "$ref": "#/$defs/StructuredOutputError"
+            },
+            {
+              "$ref": "#/$defs/ContextOverflowError"
+            },
+            {
+              "$ref": "#/$defs/ContentFilterError"
+            },
+            {
+              "$ref": "#/$defs/APIError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parentID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "modelID": {
+          "type": "string"
+        },
+        "providerID": {
+          "$ref": "#/$defs/Provider.ID"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "path": {
+          "type": "object",
+          "properties": {
+            "cwd": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cwd",
+            "root"
+          ],
+          "additionalProperties": true
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost": {
+          "type": "number"
+        },
+        "tokens": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "input": {
+              "type": "number"
+            },
+            "output": {
+              "type": "number"
+            },
+            "reasoning": {
+              "type": "number"
+            },
+            "cache": {
+              "type": "object",
+              "properties": {
+                "read": {
+                  "type": "number"
+                },
+                "write": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "read",
+                "write"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "input",
+            "output",
+            "reasoning",
+            "cache"
+          ],
+          "additionalProperties": true
+        },
+        "structured": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finish": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "role",
+        "time",
+        "parentID",
+        "modelID",
+        "providerID",
+        "mode",
+        "agent",
+        "path",
+        "cost",
+        "tokens"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.Message": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionV1.UserMessage"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.AssistantMessage"
+        }
+      ]
+    }
+  }
+}

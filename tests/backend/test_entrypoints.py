@@ -85,8 +85,8 @@ def test_check_command_validates_every_frontend_and_exits(registry):
     assert "Configuration schema valid" in result.stdout
     # A bad runtime path in the second frontend must also be rejected by the check.
     raw = json.loads(registry.read_text(encoding="utf-8"))
-    raw["frontends"][1]["bucket"]["opencode"] = {
-        "config_file": "/mnt/common/web-test/config/opencode-server.json"
+    raw["frontends"][1]["bucket"]["adapter"] = {
+        "resources_file": "/mnt/common/web-test/config/agent-resources.json"
     }
     registry.write_text(json.dumps(raw), encoding="utf-8")
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=30)
@@ -94,14 +94,15 @@ def test_check_command_validates_every_frontend_and_exits(registry):
     assert "must belong to this frontend" in result.stderr
 
 
-def test_bucket_command_is_native_and_has_only_native_health_port():
+def test_pod_entry_starts_adapter_and_exposes_only_protocol_port():
     config = load_frontends(EXAMPLE).control_config()
     workload = BucketManager(config).deployment("opencode-bucket-web-test-0123456789ab", "web-test", "test")
     container = workload["spec"]["template"]["spec"]["containers"][0]
-    assert container["command"] == ["/opt/opencode/opencode"]
-    assert container["args"] == ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
-    assert container["readinessProbe"]["httpGet"]["path"] == "/api/info"
+    assert container["command"] == ["python", "-m", "agent_adapter"]
+    assert len(workload["spec"]["template"]["spec"]["containers"]) == 1
+    assert container["args"] == []
+    assert container["readinessProbe"]["httpGet"]["path"] == "/v1/health"
     env = {v["name"]: v["value"] for v in container["env"]}
-    assert env["OPENCODE_PASSWORD"] == "test"
+    assert env["ADAPTER_TOKEN"] == "test"
     assert json.loads(env["MANAGED_BUCKET"])["frontend_id"] == "web-test"
     assert not any("RPC" in key for key in env)

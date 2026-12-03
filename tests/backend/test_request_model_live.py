@@ -72,8 +72,8 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
             "models": {"default": {"limit": {"context": 32768, "output": 8192}}}}}}))
     config = BucketConfig(frontend_id="web", bucket_id="test", common_root=tmp_path / "common",
         workspace_root=tmp_path / "users", state_root=tmp_path / "state", permissions_file=permissions,
-        opencode={"binary": os.environ["OPENCODE_TEST_BINARY"], "port": port(), "config_file": model_file,
-                  "context_root": tmp_path / "context", "plugin_dir": Path(__file__).resolve().parents[2] / "opencode_plugin"})
+        adapter={"port": port(), "context_root": tmp_path / "context", "driver_options": {"binary": os.environ["OPENCODE_TEST_BINARY"], "port": port(), "config_file": model_file,
+                  "plugin_dir": Path(__file__).resolve().parents[2] / "opencode_plugin"}})
     workspace = config.workspace_root / "web/alice"
     skill = workspace / ".agents/skills/local-proof/SKILL.md"
     skill.parent.mkdir(parents=True)

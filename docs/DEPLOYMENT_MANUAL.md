@@ -1,5 +1,7 @@
 # 部署文档导航
 
+> 从直连 OpenCode 版本升级时，先按 [Adapter 升级说明](AGENT_ADAPTER_UPGRADE.md) 排空请求、迁移配置和检查状态。
+
 命令适用于 **Linux x86_64 + Bash**。按需阅读下表，不必顺着执行维护或卸载操作。
 
 | 要做什么 | 文档 |
@@ -48,11 +50,11 @@ kubectl apply -f /tmp/opencode-bucket-updates.yaml
 kubectl apply -f "$MANIFEST_DIR/backend.yaml"
 ```
 
-工具保留副本数和原生认证信息。修改 pool / individual 的路由、迁移与恢复规则见[桶模式说明](OPENCODE_BACKEND_IMPLEMENTATION.md#桶模式与按需切换)。
+工具保留副本数和桶的 Adapter 认证信息。修改 pool / individual 的路由、迁移与恢复规则见[桶模式说明](OPENCODE_BACKEND_IMPLEMENTATION.md#桶模式与按需切换)。
 
 ## 配置热加载与请求模型
 
-直接更新实际 `common/<frontend_id>/config/opencode-server.json`，建议先写临时文件再原子 rename。OpenCode 2.3.2 原生监听该文件，现有进程和会话继续运行，下一轮提交读取更新后的默认模型。无需调用 CU 或重启 bucket。
+直接更新实际 `common/<frontend_id>/config/opencode-server.json`，建议先写临时文件再原子 rename。Adapter 检测该文件并原子更新 Driver 的有效配置，OpenCode 监听有效配置，现有进程和会话继续运行，下一轮提交读取更新后的默认模型。无需调用 CU 或重启 bucket。
 
 后端通过 `OPENCODE_CONFIG` 传递真实路径，不把配置全文固定在环境变量。旧 reset API 和回退机制已删除。配置语法和字段采用 2.x；排查失败时检查 OpenCode 自身日志和当前有效配置。
 
@@ -62,7 +64,7 @@ kubectl apply -f "$MANIFEST_DIR/backend.yaml"
 
 此热加载只覆盖 OpenCode 管理的配置/插件/技能注册表。修改 frontend 总表、用户权限、日志配置、Python 代码或升级二进制时，仍需按相应服务的部署流程处理。
 
-OpenCode、原生配置和插件使用仓库固定的同一版本。CU 等待 OpenCode 就绪后才接单，后端不访问原生内部表。
+OpenCode、原生配置和插件使用仓库固定的同一版本。CU 等待 Adapter 和其 Agent 就绪后才接单，后端不访问原生内部表。
 
 ### 请求级模型配置
 
@@ -108,7 +110,7 @@ Gateway → CU → bucket 传递请求配置。插件按原生已投递输入选
 | MCP 发现 | `list_apps(kind="mcp")` + GET `/asset/api/v1/catalog/apps/{id}`；不是 SDK get_app 的 admin 路由 |
 | MCP 转换 | HTTP/SSE → `{"type":"remote","url":endpoint,"oauth":false}`；忽略 mcp_config.auth，不写鉴权头，覆盖同名管理节点的旧鉴权 |
 | MCP 保留项 | 未知传输报错并保留原配置；保留其他配置节点，相同内容不改 mtime；平台 API 仍使用 ZHICHENG_TOKEN |
-| 写入位置 | 按 bucket.common_root 与 bucket.opencode.config_file 定位；缺省 `common/<frontend>/{app/skills,config/opencode-server.json}` |
+| 写入位置 | 按 bucket.common_root 与 bucket.adapter.resources_file 定位；缺省 `common/<frontend>/{app/skills,config/agent-resources.json}` |
 | 并发与恢复 | 每个 frontend 文件锁；独立临时下载目录；发布中断可恢复临时旧目录 |
 | 平台异常 | 请求失败、超时、返回数据或下载内容无效时记录 warning，保留旧资产；发现列表失败跳过本轮，单项失败继续其他资产和 frontend，下一次任务重试 |
 | 退出码 | 只有平台异常时返回 0（Job Complete）；本地文件、配置、依赖或程序错误仍返回非零；Complete 不代表所有资产均已更新，需结合 warning 日志验收 |

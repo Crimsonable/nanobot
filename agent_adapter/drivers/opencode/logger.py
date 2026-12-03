@@ -1,4 +1,4 @@
-"""Compact gateway-owned session output; never dump native event metadata."""
+"""Compact driver-owned session output; never dump native event metadata."""
 import json
 import re
 

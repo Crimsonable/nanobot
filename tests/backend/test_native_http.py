@@ -1,8 +1,8 @@
 import httpx
 import pytest
 
-from agent_backend.native_sse import messages
-from agent_backend.opencode import OpenCode
+from agent_adapter.drivers.opencode.transport import messages
+from agent_adapter.drivers.opencode.client import OpenCode
 
 
 @pytest.mark.asyncio

@@ -1,18 +1,12 @@
-# OpenCode 原生执行桶
+# Adapter 桶与 OpenCode Driver
 
-固定使用 [OpenCode 2.3.2](https://github.com/anomalyco/opencode/releases/tag/v2.3.2)。构建脚本校验发行包 SHA-256，CU 校验原生版本及数据库升级状态。升级 OpenCode 时同时验证原生协议和插件类型。
+固定使用 [OpenCode 2.3.2](https://github.com/anomalyco/opencode/releases/tag/v2.3.2)。构建脚本校验发行包 SHA-256，OpenCode Driver 校验原生版本及数据库升级状态。升级 OpenCode 时同时验证原生协议和插件类型。
 
 ## 进程与职责
 
-桶容器直接执行：
+CU 以 Pod 为单位调度桶，Pod 入口是 `python -m agent_adapter`。Adapter 启动 `opencode serve --hostname 127.0.0.1 --port 4097` 子进程，并在退出时关闭整个进程组。只有 Adapter 的 4096 端口对 Pod 网络提供服务。
 
-```bash
-/opt/opencode/opencode serve --hostname 0.0.0.0 --port 4096
-```
-
-CU 和 Gateway 继续使用各自 Python 入口。没有桶内 Python HTTP 服务、插件 RPC、控制/内容 WebSocket、执行队列和 outbox。Python 仅作为镜像中的工具链，以及插件按需启动的本地文件快照助手使用。
-
-CU 根据 Kubernetes Pod IP 找到原生端点，保存每桶密码，使用原生 Basic auth。桶重建时重新发现端点。探针访问原生 `/api/info`；CU 接单前还等待原生 `/api/experimental/migration/v1` 完成。Kubernetes 管进程重启，CU 不拉起 OpenCode 子进程。
+CU/Gateway 使用带桶 Bearer token 的 `/v1` API；探针为 `/v1/health`。OpenCode Basic auth、版本检查及原生数据库升级探针由 Driver 管理，不暴露原生凭据给上层。详见 [Agent 协议](AGENT_PROTOCOL.md)。
 
 ## 请求、会话和排队
 
@@ -20,9 +14,9 @@ CU 以 frontend_id + user_id + chat_id 维护会话目录，保存原生 session
 
 pool 路由优先使用符合当前模式的活动绑定、未完成迁移的目标、历史会话所在共享桶。原桶容量未满时继续使用，即使其他桶负载更低；原桶休眠时原地唤醒，回收中则等待停机完成再唤醒。原桶满了或已丢失，才从同 frontend 的共享桶中按运行状态和占用选择；都满了则新建桶。individual 固定路由到用户桶，不参考剩余容量。两种模式都在源桶与目标桶不同时先迁移父子会话历史并验证，再提交新输入。
 
-创建会话调用 `POST /api/session`，传入稳定 session ID、`location.directory` 和可信 `metadata.managed`（frontend_id、user_id、identity_id、chat_id）。CU 在网络调用前保存原生 ID；输入调用 `/prompt`，使用稳定消息 ID、`delivery: queue` 以及消息 `metadata.managed`（request_id、deadline_at）。业务 metadata 不参与身份判断。
+CU 通过 Adapter 创建标准 owner/workspace 会话并提交 request_id。Adapter 先持久化请求，再由 Driver 映射为原生 session 和稳定 inbox ID；未确认的提交使用相同 ID 重试。原生字段、原生队列与调用细节仅存在 Driver 中。业务 metadata 不参与身份判断。
 
-原生 inbox 负责执行排队。CU 只重试未确认的 HTTP 入队，同一消息 ID 不会生成第二条输入。会话锁只覆盖分配、创建、迁移和提交，不覆盖执行期。模型/provider/MCP/skills 配置由 OpenCode 原生加载及监听。
+Adapter 持久化原生投影 checkpoint、标准事件和最终快照，重启后继续未完成请求。会话锁覆盖创建、迁移和提交，不覆盖整个执行期。asset-sync 写入中立资源文件，Driver 合并原生配置并原子更新其有效配置文件。
 
 ## 权限与 shell
 
@@ -79,13 +73,13 @@ individual 保留 session.tools 开关，但不使用 sandbox.enabled 隔离。�
 
 ## 回复与附件
 
-Gateway 每桶共用一条原生 `/api/event` SSE，按 CU 保存的 session/input ID 关联业务请求；从 `/api/session/{id}/message` 分页读取持久化消息补齐断线期间的完整文本、工具结果和用量。原生 SSE 不支持本项目可用的历史事件重放，不能承诺恢复丢失的每一段 token delta。
+OpenCode Driver 每桶共用一条原生 `/api/event` SSE，按 Driver 保存的 session/input ID 关联业务请求；从 `/api/session/{id}/message` 分页读取持久化消息补齐断线期间的完整文本、工具结果和用量。原生 SSE 不支持本项目可用的历史事件重放，不能承诺恢复丢失的每一段 token delta。
 
-单条请求以原生 idle 及整棵会话树、inbox、后台任务清空判断完成。连续排队输入可能共用一个执行结束标记，此时下一条已消费的原生 user 消息构成上一条回复的边界。Gateway 只用当前请求根会话的最终 assistant 步骤作为正文，子会话不覆盖正文。
+单条请求以原生 idle 及整棵会话树、inbox、后台任务清空判断完成。连续排队输入可能共用一个执行结束标记，此时下一条已消费的原生 user 消息构成上一条回复的边界。OpenCode Driver 只用当前请求根会话的最终 assistant 步骤作为正文，子会话不覆盖正文。
 
-Gateway 先持久化最终回复与 SSE 终态，再向 CU 确认 collected。CU 收到确认前保留桶；外部渠道发送失败不会继续占用执行桶。发送中崩溃恢复为 unknown，避免盲目重发。
+Gateway 先持久化最终回复与 SSE 终态，再向 Adapter 和 CU 确认 collected。CU 收到确认前保留桶；外部渠道发送失败不会继续占用执行桶。发送中崩溃恢复为 unknown，避免盲目重发。
 
-附件链路见 [附件 API](ATTACHMENT_UPLOAD_API.md)。`publish_attachment` 直接注册在原生工具目录，插件创建文件快照后直接调用 Gateway。模型不能选择渠道、用户或存储凭据。
+附件链路见 [附件 API](ATTACHMENT_UPLOAD_API.md)。`publish_attachment` 直接注册在原生工具目录，插件创建文件快照后调用 Adapter artifacts API，由 Adapter 鉴权并转发 Gateway。模型不能选择渠道、用户或存储凭据。
 
 ## 取消、截止时间与迁移
 

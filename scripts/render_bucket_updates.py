@@ -31,12 +31,12 @@ def render(config: FrontendConfig | FrontendsConfig, current: dict,
         if owner and frontend_id and owner != frontend_id:
             continue
         env = workload["spec"]["template"]["spec"]["containers"][0].get("env", [])
-        password = next((entry.get("value") for entry in env if entry["name"] == "OPENCODE_PASSWORD"), None)
+        password = next((entry.get("value") for entry in env if entry["name"] in {"ADAPTER_TOKEN", "OPENCODE_PASSWORD"}), None)
         if not password:
-            raise ValueError("Native bucket credentials missing")
+            raise ValueError("Bucket credentials missing")
         saved = next((entry.get("value") for entry in env if entry["name"] == "MANAGED_BUCKET"), None)
         if not saved:
-            raise ValueError("Native bucket deployment configuration is missing")
+            raise ValueError("Bucket deployment configuration is missing")
         identity = json.loads(saved)
         if identity.get("frontend_id") != owner or identity.get("bucket_id") != name:
             raise ValueError("Deployment configuration ownership mismatch")

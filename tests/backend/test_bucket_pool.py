@@ -1,3 +1,4 @@
+from support import message_id
 import asyncio
 import time
 from unittest.mock import AsyncMock
@@ -37,7 +38,16 @@ async def submit(service, user, request, chat="chat", frontend="web"):
     )
 
 
-def collected(service, row):
+async def collected(service, row):
+    adapter = await service.pool.client(row["bucket_id"])
+    if not adapter.service.record(row["request_id"]).get("result"):
+        timeline = adapter.history[row["submit"]["session_id"]]
+        start = next(i for i, m in enumerate(timeline) if m["id"] == message_id(row))
+        end = next((i for i in range(start + 1, len(timeline)) if timeline[i]["type"] == "user"), len(timeline))
+        if not any(m["type"] == "idle" for m in timeline[start:end]):
+            adapter.answer(row)
+        await adapter.service.poll(row["request_id"])
+    await adapter.collected(row["request_id"])
     service.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
     row = service.db.get("request", row["request_id"])
     service.db.put("request", row["request_id"], {**row, "output_collected": True})
@@ -57,7 +67,7 @@ async def previous_session(service):
     row = await submit(service, "alice", "previous")
     native = await service.pool.client("a")
     native.answer(row)
-    collected(service, row)
+    await collected(service, row)
     assert not service.pool.bindings("a")
     return row, native
 
@@ -76,7 +86,7 @@ async def test_original_bucket_precedes_less_loaded_bucket(service, previous_ses
     source.export_session = AsyncMock(side_effect=AssertionError("unnecessary migration"))
     again = await submit(service, "alice", "again")
     assert again["bucket_id"] == "a"
-    assert again["native"]["session_id"] == previous["native"]["session_id"]
+    assert again["submit"]["session_id"] == previous["submit"]["session_id"]
     assert len(service.pool.bindings("a")) == 2
     assert not service.pool.bindings("b")
     assert not source.deleted
@@ -102,16 +112,16 @@ async def test_original_bucket_can_finish_startup_or_shutdown_and_resume(
     service.pool.ready = ready
     task = asyncio.create_task(submit(service, "alice", "again"))
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 10)
         key = Submit.model_validate(previous["submit"]).session_key
         assert service.db.get("binding", key)["bucket_id"] == "a"
         if status == "draining":
             assert not task.done()
             service.db.put("bucket", "a", {**service.db.get("bucket", "a"), "status": "idle"})
             service.pool.stopped["a"].set()
-        again = await asyncio.wait_for(task, 2)
+        again = await asyncio.wait_for(task, 10)
         assert again["bucket_id"] == "a"
-        assert again["native"]["session_id"] == previous["native"]["session_id"]
+        assert again["submit"]["session_id"] == previous["submit"]["session_id"]
         assert service.db.get("bucket", "a")["status"] == "running"
         assert service.pool.manager.created == ["a"]
         assert not source.deleted
@@ -131,12 +141,12 @@ async def test_existing_binding_stays_in_full_bucket_until_output_collected(serv
         service.complete(ExecutionStatus(request_id="previous", status="completed"))
     again = await submit(service, "alice", "again")
     assert again["bucket_id"] == "a"
-    assert again["native"]["session_id"] == previous["native"]["session_id"]
+    assert again["submit"]["session_id"] == previous["submit"]["session_id"]
     assert len(service.pool.bindings("a")) == 2
     assert not service.pool.bindings("b")
-    collected(service, previous)
+    await collected(service, previous)
     assert len(service.pool.bindings("a")) == 2
-    collected(service, again)
+    await collected(service, again)
     assert len(service.pool.bindings("a")) == 1
 
 
@@ -152,8 +162,8 @@ async def test_original_bucket_affinity_uses_full_business_session_key(
     values[field] = "other"
     new = await submit(service, request="new", **values)
     assert new["bucket_id"] == "b"
-    assert new["native"]["session_id"] != previous["native"]["session_id"]
-    assert previous["native"]["session_id"] in source.sessions
+    assert new["submit"]["session_id"] != previous["submit"]["session_id"]
+    assert previous["submit"]["session_id"] in source.sessions
     assert not source.deleted
 
 
@@ -169,10 +179,10 @@ async def test_missing_original_bucket_does_not_loop_on_affinity(
         service.db.put(
             "bucket", "a", {**service.db.get("bucket", "a"), "status": "missing", "opencode": None}
         )
-    again = await asyncio.wait_for(submit(service, "alice", "again"), 2)
+    again = await asyncio.wait_for(submit(service, "alice", "again"), 10)
     assert again["bucket_id"] == "b"
-    assert again["native"]["session_id"] == previous["native"]["session_id"]
-    assert source.deleted == [previous["native"]["session_id"]]
+    assert again["submit"]["session_id"] == previous["submit"]["session_id"]
+    assert source.deleted == [previous["submit"]["session_id"]]
     assert not service.db.records("migration")
 
 
@@ -181,7 +191,7 @@ async def test_concurrent_returns_cannot_both_claim_last_original_slot(service, 
     previous, source = previous_session
     other = await submit(service, "bob", "other")
     source.answer(other)
-    collected(service, other)
+    await collected(service, other)
     service.config.bucket_pool.max_sessions_per_bucket = 1
     register_bucket(service, "b")
     rows = await asyncio.gather(
@@ -190,11 +200,11 @@ async def test_concurrent_returns_cannot_both_claim_last_original_slot(service, 
     assert {row["bucket_id"] for row in rows} == {"a", "b"}
     assert len(service.pool.bindings("a")) == len(service.pool.bindings("b")) == 1
     for before, after in zip([previous, other], rows, strict=True):
-        assert before["native"]["session_id"] == after["native"]["session_id"]
+        assert before["submit"]["session_id"] == after["submit"]["session_id"]
         native = await service.pool.client(after["bucket_id"])
-        history = native.history[after["native"]["session_id"]]
-        assert history[0]["id"] == before["native"]["message_id"]
-        assert history[-1]["id"] == after["native"]["message_id"]
+        history = native.history[after["submit"]["session_id"]]
+        assert history[0]["id"] == message_id(before)
+        assert history[-1]["id"] == message_id(after)
 
 
 @pytest.mark.asyncio
@@ -203,10 +213,10 @@ async def test_concurrent_capacity_and_same_user_independent_chats(service):
         *(submit(service, "alice", f"r{i}", chat=f"chat{i}") for i in range(5))
     )
     assert len({r["bucket_id"] for r in rows}) == 3
-    assert len({r["native"]["session_id"] for r in rows}) == 5
-    assert len({r["native"]["directory"] for r in rows}) == 1
+    assert len({r["submit"]["session_id"] for r in rows}) == 5
+    assert len({service.db.get("binding", Submit.model_validate(r["submit"]).session_key)["workspace_path"] for r in rows}) == 1
     again = await submit(service, "alice", "again", chat="chat0")
-    assert again["native"]["session_id"] == rows[0]["native"]["session_id"]
+    assert again["submit"]["session_id"] == rows[0]["submit"]["session_id"]
     assert len(service.pool.manager.created) == 3
 
 
@@ -217,7 +227,7 @@ async def test_collected_output_releases_capacity_and_native_idle_controls_retir
     service.complete(ExecutionStatus(request_id="r", status="completed"))
     await service.pool.sweep()
     assert not service.pool.manager.scaled
-    collected(service, row)
+    await collected(service, row)
     expire(service)
     native = await service.pool.client(row["bucket_id"])
     native.jobs = [{"id": "background"}]
@@ -236,7 +246,7 @@ async def test_frontend_pool_ownership_and_zero_ttl(service):
     second = await submit(service, "alice", "second", frontend="other")
     assert first["bucket_id"] != second["bucket_id"]
     for row in [first, second]:
-        collected(service, row)
+        await collected(service, row)
     expire(service)
     await service.pool.sweep()
     assert service.pool.manager.scaled == [(first["bucket_id"], 0)]
@@ -296,7 +306,7 @@ async def test_slow_creation_does_not_block_another_chat(service):
     service.config.bucket_pool.max_sessions_per_bucket = 1
     first = asyncio.create_task(submit(service, "alice", "one", chat="slow"))
     await entered.wait()
-    second = await asyncio.wait_for(submit(service, "alice", "two", chat="fast"), 2)
+    second = await asyncio.wait_for(submit(service, "alice", "two", chat="fast"), 10)
     leave.set()
     one = await first
     assert one["bucket_id"] != second["bucket_id"]

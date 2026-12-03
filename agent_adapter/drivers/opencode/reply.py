@@ -1,4 +1,4 @@
-"""Incremental native reply projection owned by Gateway."""
+"""Incremental native reply projection owned by the OpenCode driver."""
 from agent_backend.models import Result, Usage, digest
 
 

@@ -1,3 +1,4 @@
+from support import message_id
 import json
 import os
 from types import SimpleNamespace
@@ -69,7 +70,7 @@ async def test_gateway_control_native_roundtrip_retry_and_default(tmp_path):
     remote.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=cu), base_url="http://control")
     gw = gateway_app(config, GatewaySettings(state_root=tmp_path / "gateway"),
         SimpleNamespace(deliver=AsyncMock(), parsers={}), remote)
-    gw.state.service.native.watch = Mock()
+    gw.state.service.backend.watch = Mock()
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gw), base_url="http://gateway") as http:
             body = {"request_id": "override", "user_id": "alice", "content": "hello", "model_config": MODEL}
@@ -86,8 +87,8 @@ async def test_gateway_control_native_roundtrip_retry_and_default(tmp_path):
             assert response.status_code == 200, response.text
             record = cu.state.service.db.get("request", "override")
             native = await cu.state.service.pool.client(record["bucket_id"])
-            metadata = native.inputs[record["native"]["message_id"]]
-            state_root = config.bucket_for("web").state_root / "web" / record["bucket_id"]
+            metadata = native.inputs[message_id(record)]
+            state_root = native.service.config.state_root
             assert RequestModelStore(state_root).load(metadata["model_config_ref"]).wire() == RequestModel(**MODEL).wire()
             assert set(metadata) == {"request_id", "deadline_at", "model_config_ref"}
             for service in [cu.state.service, gw.state.service]:
@@ -105,8 +106,8 @@ async def test_gateway_control_native_roundtrip_retry_and_default(tmp_path):
             default = await http.post("/inbound/web", json={"request_id": "default", "user_id": "alice", "content": "hello"})
             assert default.status_code == 200, default.text
             default_row = cu.state.service.db.get("request", "default")
-            assert "model_config_ref" not in native.inputs[default_row["native"]["message_id"]]
-            assert default_row["native"]["session_id"] == record["native"]["session_id"]
+            assert "model_config_ref" not in native.inputs[message_id(default_row)]
+            assert default_row["submit"]["session_id"] == record["submit"]["session_id"]
     finally:
         await remote.close()
         for native in manager.natives.values():

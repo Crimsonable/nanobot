@@ -1,0 +1,116 @@
+"""Real Gateway -> CU -> Adapter -> OpenCode with a local model, plus restart replay."""
+import asyncio
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+from test_native_buckets_live import Channels, native_process, port, running
+from test_request_model_live import provider_events
+
+from agent_backend.adapter_client import AdapterClient
+from agent_backend.config import BucketConfig, ControlConfig, GatewaySettings, StorageConfig
+from channel_gateway.server import create_app as gateway_app
+from container_up.server import create_app as control_app
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux" or not os.environ.get("OPENCODE_TEST_BINARY"),
+    reason="requires the pinned Linux executable")
+async def test_complete_protocol_chain_and_restart_replay(tmp_path):
+    model_port, cu_port, gw_port = port(), port(), port()
+    common = tmp_path / "common"
+    private = common / "web/config"
+    private.mkdir(parents=True)
+    (common / "web/app").mkdir()
+    permissions = private / "permissions.yaml"
+    permissions.write_text("{}")
+    (private / "opencode-server.json").write_text(json.dumps({"update": "disable", "snapshots": False,
+        "model": "test/local", "providers": {"test": {"package": "@opencode/ai/providers/openai-compatible",
+            "settings": {"baseURL": f"http://127.0.0.1:{model_port}/v1", "apiKey": "local-only"},
+            "models": {"local": {"limit": {"context": 32768, "output": 8192}}}}}}))
+    config = BucketConfig(bucket_id="b", frontend_id="web", common_root=common,
+        workspace_root=tmp_path / "users", state_root=tmp_path / "bucket",
+        permissions_file=permissions,
+        gateway_url=f"http://127.0.0.1:{gw_port}", adapter={"port": port(),
+            "context_root": tmp_path / "context", "driver_options": {
+                "port": port(), "binary": os.environ["OPENCODE_TEST_BINARY"],
+                "plugin_dir": Path(__file__).resolve().parents[2] / "opencode_plugin"}})
+    model = FastAPI()
+    model_calls = []
+    workspace = config.workspace_root / "web/alice"
+    workspace.mkdir(parents=True)
+    (workspace / "report.txt").write_text("published through adapter")
+
+    @model.post("/v1/chat/completions")
+    async def complete(request: Request):
+        body = await request.json()
+        model_calls.append(body)
+
+        async def stream():
+            events = provider_events("openai-compatible", body["model"])
+            users = [m for m in body["messages"] if m["role"] == "user"]
+            if users and users[-1]["content"] == "hello" and not any(m["role"] == "tool" for m in body["messages"]):
+                events[0]["choices"][0]["delta"] = {"tool_calls": [{"index": 0, "id": "publish-proof",
+                    "type": "function", "function": {"name": "publish_attachment",
+                        "arguments": json.dumps({"files": [{"path": str(workspace / "report.txt")}]})}}]}
+                events[-1]["choices"][0]["finish_reason"] = "tool_calls"
+            for event in events:
+                yield "data: " + json.dumps(event) + "\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    control = ControlConfig(state_root=tmp_path / "cu", frontends={"web": {"provider": "web"}},
+        bucket_templates={"web": config}, frontend_idle_ttl_seconds={"web": 0})
+    control.frontends["web"].attachment_storage = StorageConfig(endpoint="http://local-storage",
+        bucket="test", access_key="test", secret_key="test", public_base_url="https://files.test")
+    cu = control_app(control)
+    service = cu.state.service
+    gw = gateway_app(control, GatewaySettings(state_root=tmp_path / "gw",
+        control_url=f"http://127.0.0.1:{cu_port}"), Channels())
+    uploaded = []
+    gw.state.service.artifacts.client = lambda _: SimpleNamespace(
+        upload_fileobj=lambda stream, *args, **kwargs: uploaded.append(stream.read()))
+    async with running(model, model_port):
+        async with native_process(config) as (_, endpoint):
+            service.db.put("bucket", "b", {"bucket_id": "b", "frontend_id": "web", "behavior": "pool",
+                "owner": None, "status": "running", "password": endpoint["token"],
+                "adapter": endpoint, "last_active_at": time.time()})
+            service.pool.manager.exists = AsyncMock(return_value=True)
+            service.pool.manager.endpoint = AsyncMock(return_value=endpoint)
+            service.pool.manager.ensure = AsyncMock()
+            async with running(cu, cu_port), running(gw, gw_port):
+                async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gw_port}", timeout=45) as http:
+                    body = {"request_id": "r", "user_id": "alice", "content": "hello", "stream": True}
+                    response = await http.post("/inbound-sync/web", json=body)
+                    assert response.status_code == 200, response.text
+                    assert 'event: opencode.event' in response.text
+                    frames = response.text.split("\n\n")
+                    final = next(f for f in frames if "event: gateway.result" in f)
+                    result = json.loads(next(line[6:] for line in final.splitlines() if line.startswith("data: ")))
+                    assert result["status"] == "completed" and result["content"] == "local reply"
+                    assert len(result["attachments"]) == 1, [c["messages"] for c in model_calls]
+                    assert uploaded == [b"published through adapter"]
+                    async with asyncio.timeout(10):
+                        while not service.db.get("request", "r").get("output_collected"):
+                            await asyncio.sleep(0.1)
+                    assert "native" not in service.db.get("request", "r")
+            client = AdapterClient(endpoint)
+            first = await client.events("r")
+            assert first["events"][-1]["event"] == "adapter.result"
+            await client.close()
+        async with native_process(config) as (_, endpoint):
+            client = AdapterClient(endpoint)
+            try:
+                assert (await client.request("r"))["collected"]
+                assert await client.events("r") == first
+            finally:
+                await client.close()

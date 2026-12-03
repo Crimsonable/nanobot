@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import pytest_asyncio
-from support import register_bucket
+from support import register_bucket, message_id
 
 from agent_backend.config import ControlConfig
 from agent_backend.ingress import Inbound
@@ -30,7 +30,7 @@ async def migration(tmp_path):
     source = await service.pool.client("a")
     target = await service.pool.client("b")
     source.answer(row)
-    sid = row["native"]["session_id"]
+    sid = row["submit"]["session_id"]
     source.sessions["child"] = {
         **copy.deepcopy(source.sessions[sid]),
         "id": "child",
@@ -39,6 +39,8 @@ async def migration(tmp_path):
     source.history["child"] = [
         {"id": "child-user", "type": "user", "text": "child", "time": {"created": 1}}
     ]
+    await source.service.poll("old")
+    await source.collected("old")
     service.complete(ExecutionStatus(request_id="old", status="completed"))
     service.db.put("request", "old", {**service.db.get("request", "old"), "output_collected": True})
     submit = Submit.model_validate(row["submit"])
@@ -49,10 +51,16 @@ async def migration(tmp_path):
     service.db.close()
 
 
+def source_workspace(migration):
+    from agent_backend.workspaces import workspace_path
+    service, submit, _, _ = migration
+    return workspace_path(service.config.bucket_for("web").workspace_root, submit.identity)
+
+
 async def move(migration):
     service, submit, _, _ = migration
     return await service.sessions.prepare(
-        submit, "b", Path(service.db.get("request", "old")["native"]["directory"])
+        submit, "b", Path(source_workspace(migration))
     )
 
 
@@ -101,9 +109,9 @@ async def test_full_original_bucket_routes_and_imports_history_before_new_input(
     else:
         assert row["bucket_id"] not in {"a", "b"}
     target = await service.pool.client(row["bucket_id"])
-    assert row["native"]["session_id"] == sid
+    assert row["submit"]["session_id"] == sid
     assert target.history[sid][:-1] == original[sid]
-    assert target.history[sid][-1]["id"] == row["native"]["message_id"]
+    assert target.history[sid][-1]["id"] == message_id(row)
     assert target.history["child"] == original["child"]
     assert target.sessions["child"]["parentID"] == sid
     assert source.deleted == ["child", sid]
@@ -132,7 +140,7 @@ async def test_interrupted_transfer_keeps_target_when_original_bucket_frees_up(m
     target.import_session = original
     row = await service.submit("web", inbound)
     assert row["bucket_id"] == "b"
-    assert row["native"]["session_id"] == business.session_id
+    assert row["submit"]["session_id"] == business.session_id
     assert source.deleted == ["child", business.session_id]
     assert not service.db.records("migration")
 
@@ -179,7 +187,7 @@ async def test_import_conflicts_never_delete_source(migration, kind):
         target.sessions[sid]["metadata"]["managed"]["user_id"] = "other"
     if kind == "workspace":
         target.sessions[sid]["location"]["directory"] += "-other"
-    with pytest.raises(RuntimeError, match="readback mismatch"):
+    with pytest.raises(httpx.HTTPStatusError, match="409 Conflict"):
         await move(migration)
     assert not source.deleted
 
@@ -208,6 +216,6 @@ async def test_changed_source_after_failed_import_does_not_get_deleted(migration
     source.history[next(iter(source.history))].append(
         {"id": "late", "type": "user", "text": "changed"}
     )
-    with pytest.raises(RuntimeError, match="readback mismatch"):
+    with pytest.raises(httpx.HTTPStatusError, match="409 Conflict"):
         await move(migration)
     assert not source.deleted

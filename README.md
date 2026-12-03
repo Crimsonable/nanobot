@@ -1,35 +1,37 @@
 # opencode_sv
 
 
-以 OpenCode 2.3.2 server 为执行后端的多用户渠道服务。每个 bucket 容器直接运行一个 `opencode serve`，没有独立的执行适配服务。
+以 Agent Adapter Protocol 1.0 为执行边界的多用户渠道服务，目前提供 OpenCode 2.3.2 Driver。CU 统一调度 Pod；Pod 入口运行 Adapter，Adapter 启动、监控并关闭自己的 Agent 子进程。
 
 ```text
-入站：渠道 → Gateway → CU → OpenCode 原生 HTTP / inbox
-回复：OpenCode 原生 SSE / messages → Gateway → 渠道
-附件：OpenCode 插件 → Gateway → 渠道上传接口 / MinIO
-权限：pool 使用插件路径检查 / bwrap；individual 使用用户独占挂载 / 原生 shell
+入站：渠道 → Gateway → CU → Adapter API → Agent Driver → Agent 子进程
+回复：Agent → Driver（标准事件）→ Adapter（持久化/回放）→ Gateway → 渠道
+附件：Agent 插件 → Adapter API → Gateway → 渠道上传接口 / MinIO
 ```
 
-- `channel_gateway`：渠道接入、直接读取原生输出、Web SSE 投影、附件上传、回复与投递状态。
-- `container_up`：按 frontend 分配桶，维护 user_id + chat_id 与原生 session/input ID 的对应关系，通过原生 API 提交、取消和迁移会话。
-- `agent_backend`：共享配置、业务记录和薄原生 HTTP 客户端；没有执行循环、工具执行器或内部 WebSocket 协议。
+- `channel_gateway`：渠道接入、消费标准请求事件、Web SSE、附件上传和投递状态。
+- `container_up`：调度桶 Pod，维护业务会话归属，通过标准 API 提交、取消和编排不透明会话快照迁移。
+- `agent_backend`：共享业务模型、协议类型和 Adapter HTTP 客户端。
+- `agent_adapter`：桶内 HTTP 服务、请求与事件持久化、恢复、Driver 接口及 OpenCode 实现。原生 HTTP、SSE、ID、完成判定均封装于 Driver。
 - `asset_sync`：必需组件，按 frontend 的 `asset_sync` 开关，定时从智诚平台同步 skill 包与 MCP 配置；内容一致时不写文件。
 - `opencode_plugin`：pool 下读取用户权限、校验文件范围并包装 bwrap；individual 下不改写 shell 命令，文件权限由挂载执行。两种模式共用请求上下文和附件发布。会话执行、排队、取消、历史存储与模型配置加载由 OpenCode 负责。
 - `config/opencode/<frontend_id>/app/skills`：frontend 的技能与报告脚本。
 - `engineering_scene_mcp`：可选的工程场景分析服务。
 - `hazard_expert_mcp`：供业务客户端上传附件、调用 OpenCode 隐患分析的入口。
 
+协议、能力和升级方式见 [Agent 协议](docs/AGENT_PROTOCOL.md)、[能力清单](docs/AGENT_CAPABILITIES.md)、[升级说明](docs/AGENT_ADAPTER_UPGRADE.md)。后续 Agent 实现相同 Driver 接口及事件 profile，CU/Gateway 无需增加原生适配代码。
+
 ## 配置
 
-- [CU 与原生 bucket 配置](config/opencode/frontends.json)
+- [CU 与 Adapter 配置](config/opencode/frontends.json)
 - [OpenCode server](config/opencode/web-test/config/opencode-server.json)
 - [用户权限与目录范围](config/opencode/web-test/config/user-permissions.yaml)
 - [会话日志配置](config/opencode/web-test/config/session-logging.json)：按 frontend 控制思考、回复和工具日志，详见 [日志与 ID 约定](docs/SESSION_LOGGING.md)。
 - [工作区文件 API](docs/WORKSPACE_API.md)：未对话用户也可访问工作区，支持目录、批量／文件夹上传、进度与重试、下载／ZIP、预览、重命名、搜索和删除；所有路由包含 frontend_id、user_id，统一使用固定 X-API-Key。
 
-`common/frontends.json` 是统一入口总表，Gateway/CU 可同时服务多个 frontend。每个条目的渠道、回调、MinIO、bucket 配置 和闲置 TTL 仅作用于该 frontend；基础设施参数放在总表的 control 中。每个 frontend 的配置统一放在 `common/<frontend_id>/config/`：`opencode-server.json` 配置模型/provider/MCP，`user-permissions.yaml` 配置用户权限。业务资料、skills 和模板分别放在同级 `app/` 下。权限 defaults 只影响该 frontend 的用户。
+`common/frontends.json` 是统一入口总表，Gateway/CU 可同时服务多个 frontend。每个条目的渠道、回调、MinIO、bucket 配置 和闲置 TTL 仅作用于该 frontend；基础设施参数放在总表的 control 中。每个 frontend 的配置统一放在 `common/<frontend_id>/config/`：`agent-resources.json` 配置通用 MCP/skills，Driver 私有的 `opencode-server.json` 配置默认模型/provider，`user-permissions.yaml` 配置用户权限。业务资料、skills 和模板分别放在同级 `app/` 下。权限 defaults 只影响该 frontend 的用户。
 
-frontend 的 `opencode-server.json` 通过 `OPENCODE_CONFIG` 提供公共默认配置。Gateway 的 `/inbound/{frontend_id}` 和 `/inbound-sync/{frontend_id}` 支持可选的 `model_config`，由前端传入 `provider`、`baseURL`、`apiKey`、`model`，仅覆盖本条请求（包括其子代理）；未传或传 `null` 时使用公共默认配置，不继承上一条请求的模型覆盖。用户工作区的 `opencode.json(c)` / `.opencode` 配置保持禁用。公共配置通过 `skills` 显式加入 `.agents/skills`，仍会加载当前用户工作目录下的技能，见[配置说明](docs/DEPLOYMENT_MANUAL.md#配置热加载与请求模型)。
+Adapter 合并 frontend 的资源和 Driver 私有配置后，通过 `OPENCODE_CONFIG` 向子进程提供公共默认配置。Gateway 的 `/inbound/{frontend_id}` 和 `/inbound-sync/{frontend_id}` 支持可选的 `model_config`，由前端传入 `provider`、`baseURL`、`apiKey`、`model`，仅覆盖本条请求（包括其子代理）；未传或传 `null` 时使用公共默认配置，不继承上一条请求的模型覆盖。用户工作区的 `opencode.json(c)` / `.opencode` 配置保持禁用。公共配置通过 `skills` 显式加入 `.agents/skills`，仍会加载当前用户工作目录下的技能，见[配置说明](docs/DEPLOYMENT_MANUAL.md#配置热加载与请求模型)。
 
 初始启动一个 Pod，包含 CU（8001）与 Gateway（8000）两个容器，固定单副本；请求到达后创建/复用所属 frontend 的 bucket，不同 frontend 不共享一个 OpenCode 进程。Gateway 入站、查询和取消不需要 API key；仍校验 frontend 已注册、请求归属和 bucket 身份映射。
 

@@ -150,12 +150,12 @@ def sdk(monkeypatch):
 def setup(tmp_path):
     common = tmp_path / "common"
     config = common / "web-a/config/custom.json"
-    write_json(config, {"model": "keep-model", "mcp": {"servers": {
-        "keep": {"type": "remote", "url": "http://keep.invalid"}}}})
+    write_json(config, {"skills": ["keep-skills"], "mcp_servers": {
+        "keep": {"transport": "http", "url": "http://keep.invalid"}}})
     registry = common / "frontends.json"
     write_json(registry, {"frontends": [
         {"frontend_id": "web-a", "provider": "web", "asset_sync": True,
-         "bucket": {"common_root": str(common), "opencode": {"config_file": str(config)}}},
+         "bucket": {"common_root": str(common), "adapter": {"resources_file": str(config)}}},
         {"frontend_id": "web-b", "provider": "web", "asset_sync": False, "bucket": {}},
     ]})
     return SimpleNamespace(
@@ -176,8 +176,8 @@ def setup(tmp_path):
 def test_entrypoint_latest_version_hash_before_download_and_mcp_mtime(setup, sdk, auth_fields):
     sdk.auth_fields = auth_fields
     existing = json.loads(setup.config.read_text())
-    existing["mcp"]["servers"]["ocr"] = {
-        "type": "remote", "url": sdk.endpoint, "oauth": {"clientId": "old-client"},
+    existing["mcp_servers"]["ocr"] = {
+        "transport": "http", "url": sdk.endpoint, "oauth": {"clientId": "old-client"},
         "headers": {"Authorization": "Bearer old-fixture-token"},
     }
     write_json(setup.config, existing)
@@ -190,12 +190,12 @@ def test_entrypoint_latest_version_hash_before_download_and_mcp_mtime(setup, sdk
     assert download["allow_patterns"] == ["SKILL.md", "scripts/run.sh"]
     assert (setup.skill / "SKILL.md").read_bytes() == sdk.files["SKILL.md"]
     assert not (setup.common / "web-b").exists()
-    assert not (setup.config.parent / "opencode-server.json").exists()
+    assert not (setup.config.parent / "agent-resources.json").exists()
     data = json.loads(setup.config.read_text())
-    assert data["model"] == "keep-model"
-    assert set(data["mcp"]["servers"]) == {"keep", "ocr"}
-    assert data["mcp"]["servers"]["ocr"] == {
-        "type": "remote", "url": sdk.endpoint, "oauth": False}
+    assert data["skills"] == ["keep-skills"]
+    assert set(data["mcp_servers"]) == {"keep", "ocr"}
+    assert data["mcp_servers"]["ocr"] == {
+        "transport": "http", "url": sdk.endpoint}
     url, request = next(call for call in sdk.calls if "/catalog/" in call[0])
     assert url == "http://sdk.invalid/asset/api/v1/catalog/apps/49"
     assert request["headers"]["Authorization"] == "Bearer fixture-token"
@@ -289,7 +289,7 @@ def test_platform_errors_warn_preserve_assets_and_recover(setup, sdk, capsys, st
     if stage in {"skills", "apps", "catalog"}:
         assert setup.config.read_bytes() == previous_config
     else:
-        assert json.loads(setup.config.read_text())["mcp"]["servers"]["ocr"]["url"] == sdk.endpoint
+        assert json.loads(setup.config.read_text())["mcp_servers"]["ocr"]["url"] == sdk.endpoint
     if stage == "catalog":
         assert (setup.skill / "SKILL.md").read_bytes() == sdk.files["SKILL.md"]
     else:
@@ -298,7 +298,7 @@ def test_platform_errors_warn_preserve_assets_and_recover(setup, sdk, capsys, st
     sdk.errors.clear()
     assert main(setup.args) == 0
     assert (setup.skill / "SKILL.md").read_bytes() == sdk.files["SKILL.md"]
-    assert json.loads(setup.config.read_text())["mcp"]["servers"]["ocr"]["url"] == sdk.endpoint
+    assert json.loads(setup.config.read_text())["mcp_servers"]["ocr"]["url"] == sdk.endpoint
 
 
 def test_platform_error_does_not_stop_other_assets_or_frontends(setup, sdk, monkeypatch):
@@ -312,7 +312,7 @@ def test_platform_error_does_not_stop_other_assets_or_frontends(setup, sdk, monk
     data["frontends"][1]["asset_sync"] = True
     data["frontends"][1]["bucket"]["common_root"] = str(setup.common)
     write_json(setup.registry, data)
-    second_config = setup.common / "web-b/config/opencode-server.json"
+    second_config = setup.common / "web-b/config/agent-resources.json"
     write_json(second_config, {})
     list_versions = ZhichengAssetClient.list_asset_versions
 
@@ -326,7 +326,7 @@ def test_platform_error_does_not_stop_other_assets_or_frontends(setup, sdk, monk
     assert (setup.skill / "SKILL.md").read_bytes() == original
     for frontend in ("web-a", "web-b"):
         assert (setup.common / frontend / "app/skills/other/SKILL.md").read_bytes() == sdk.files["SKILL.md"]
-    assert "ocr" in json.loads(second_config.read_text())["mcp"]["servers"]
+    assert "ocr" in json.loads(second_config.read_text())["mcp_servers"]
 
 
 def test_failed_platform_mcp_preserves_config_and_updates_other_mcp(setup, sdk, monkeypatch):
@@ -334,7 +334,7 @@ def test_failed_platform_mcp_preserves_config_and_updates_other_mcp(setup, sdk, 
 
     assert main(setup.args) == 0
     sdk.app_list.append({"id": 50, "name": "other"})
-    previous = json.loads(setup.config.read_text())["mcp"]["servers"]["ocr"]
+    previous = json.loads(setup.config.read_text())["mcp_servers"]["ocr"]
     sdk.endpoint = "http://mcp.invalid/new"
     session = type(ZhichengAssetClient().session)
     get = session.get
@@ -346,7 +346,7 @@ def test_failed_platform_mcp_preserves_config_and_updates_other_mcp(setup, sdk, 
 
     monkeypatch.setattr(session, "get", fetch)
     assert main(setup.args) == 0
-    servers = json.loads(setup.config.read_text())["mcp"]["servers"]
+    servers = json.loads(setup.config.read_text())["mcp_servers"]
     assert servers["ocr"] == previous
     assert servers["other"]["url"] == sdk.endpoint
 
@@ -358,7 +358,7 @@ def test_sdk_retry_exhaustion_distinguishes_network_and_local_errors(setup, sdk,
     sdk.errors["download"] = MaxRetryError(None, "/download", reason=reason)
     assert main(setup.args) == exit_code
     assert not setup.skill.exists()
-    assert "ocr" in json.loads(setup.config.read_text())["mcp"]["servers"]
+    assert "ocr" in json.loads(setup.config.read_text())["mcp_servers"]
 
 
 @pytest.mark.parametrize("error_name", ["FileDownloadError", "FileIntegrityError"])
@@ -461,11 +461,11 @@ def test_failed_frontend_does_not_stop_others(setup, sdk):
 def test_config_edit_during_download_is_preserved(setup, sdk):
     def edit():
         data = json.loads(setup.config.read_text())
-        data["model"] = "edited-while-fetching"
+        data["skills"] = ["edited-while-fetching"]
         write_json(setup.config, data)
     sdk.before_mcp = edit
     assert main(setup.args) == 0
-    assert json.loads(setup.config.read_text())["model"] == "edited-while-fetching"
+    assert json.loads(setup.config.read_text())["skills"] == ["edited-while-fetching"]
 
 
 def test_concurrent_sync_fails_without_removing_staging(setup, sdk):
@@ -519,9 +519,9 @@ def test_switch_is_strict_bool():
 
 def test_mcp_key_order_has_no_effect(tmp_path):
     path = tmp_path / "server.json"
-    write_json(path, {"mcp": {"servers": {"x": {"type": "remote", "url": "http://x"}}}})
+    write_json(path, {"mcp_servers": {"x": {"transport": "http", "url": "http://x"}}})
     before = path.stat().st_mtime_ns
-    assert update_servers(path, {"x": {"url": "http://x", "type": "remote"}}) == set()
+    assert update_servers(path, {"x": {"url": "http://x", "transport": "http"}}) == set()
     assert path.stat().st_mtime_ns == before
 
 
@@ -530,12 +530,12 @@ def test_all_enabled_frontends_receive_discovered_assets(setup, sdk):
     data["frontends"][1]["asset_sync"] = True
     data["frontends"][1]["bucket"]["common_root"] = str(setup.common)
     write_json(setup.registry, data)
-    second_config = setup.common / "web-b/config/opencode-server.json"
-    write_json(second_config, {"model": "other-model"})
+    second_config = setup.common / "web-b/config/agent-resources.json"
+    write_json(second_config, {"skills": ["other-skills"]})
     assert main(setup.args) == 0
     assert (setup.common / "web-b/app/skills/demo/SKILL.md").read_bytes() == sdk.files["SKILL.md"]
-    assert json.loads(second_config.read_text())["model"] == "other-model"
-    assert "ocr" in json.loads(second_config.read_text())["mcp"]["servers"]
+    assert json.loads(second_config.read_text())["skills"] == ["other-skills"]
+    assert "ocr" in json.loads(second_config.read_text())["mcp_servers"]
     assert len(sdk.details) == 1
 
 
@@ -550,7 +550,7 @@ def test_no_published_version_does_not_download(setup, sdk):
     sdk.pages = {None: {"items": [], "next_page_token": None}}
     assert main(setup.args) == 0
     assert not sdk.downloads
-    assert "ocr" in json.loads(setup.config.read_text())["mcp"]["servers"]
+    assert "ocr" in json.loads(setup.config.read_text())["mcp_servers"]
 
 
 @pytest.mark.parametrize("failure_stage", [None, "skills", "download"])

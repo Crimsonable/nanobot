@@ -1,4 +1,4 @@
-from channel_gateway.native_reply import accumulate, result_for
+from agent_adapter.drivers.opencode.reply import accumulate, result_for
 
 
 def resolve(events, **result):

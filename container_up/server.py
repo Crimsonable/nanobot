@@ -14,6 +14,7 @@ from agent_backend.ingress import Inbound
 from agent_backend.journal import Journal
 from agent_backend.models import ExecutionStatus, Identity, Submit, digest, session_key, uid
 from agent_backend.request_model import RequestModelStore, protect_model_validation
+from agent_backend.protocol import PROTOCOL_VERSION
 from agent_backend.session_history import SessionBusyError
 from container_up.bucket_manager import BucketMissingError
 from container_up.bucket_scheduler import BucketScheduler
@@ -27,6 +28,10 @@ class ControlService:
     def __init__(self, config: ControlConfig):
         self.config = config
         self.db = Journal(config.state_root / "control.sqlite")
+        if any(r.get("protocol_version") != PROTOCOL_VERSION and not r.get("output_collected")
+               for r in self.db.records("request")):
+            self.db.close()
+            raise RuntimeError("in-flight requests use an older protocol; drain with the old release before upgrading")
         self.request_models = RequestModelStore(config.state_root)
         self.session_locks: dict[str, asyncio.Lock] = {}
         self.pool = BucketScheduler(config, self.db, self.interrupt_bucket_requests)
@@ -104,7 +109,7 @@ class ControlService:
                         try:
                             await self.admit(row)
                         except httpx.HTTPError:
-                            log.warning("native admission pending request_id=%s", request_id)
+                            log.warning("adapter admission pending request_id=%s", request_id)
                         return self.db.get("request", request_id)
                 except BucketMissingError:
                     continue
@@ -121,10 +126,9 @@ class ControlService:
     def register(self, submit: Submit, binding: dict, fingerprint: str) -> dict:
         request_id = submit.request_id
         record = {"request_id": request_id, "hash": fingerprint, "bucket_id": binding["bucket_id"],
+                  "protocol_version": PROTOCOL_VERSION,
                   "chat_id": submit.chat_id,
-                  "submit": submit.model_dump(mode="json"), "status": "queued",
-                  "native": {"session_id": submit.session_id, "message_id": uid("msg_"),
-                             "directory": binding["workspace_path"]}}
+                  "submit": submit.model_dump(mode="json"), "status": "queued"}
         with self.db.transaction():
             if self.db.get("request", request_id):
                 raise HTTPException(409, "concurrent duplicate request; query the existing request")
@@ -149,21 +153,8 @@ class ControlService:
             self.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
             return
         client = await self.pool.client(row["bucket_id"])
-        metadata = {"request_id": submit.request_id, "deadline_at": submit.deadline_at}
-        if submit.model_config_ref:
-            # The scheduler-issued bucket uses the same shared state subtree as
-            # FrontendConfig.bucket_config, also mounted by individual pods.
-            state_root = (self.config.bucket_for(submit.identity.frontend_id).state_root
-                          / submit.identity.frontend_id / row["bucket_id"])
-            reference = RequestModelStore(state_root).save(submit.request_id,
-                self.request_models.load(submit.model_config_ref))
-            metadata["model_config_ref"] = reference
-        text = submit.content
-        if submit.attachments:
-            text += "\n\nAttachments:\n" + "\n".join(
-                f"{a.filename} ({a.content_type}): {a.url or a.path}" +
-                (" (requires authorized access)" if a.requires_auth else "") for a in submit.attachments)
-        await client.submit(row["native"], text, metadata)
+        model = self.request_models.load(submit.model_config_ref).wire() if submit.model_config_ref else None
+        await client.submit(submit.model_dump(mode="json"), model)
         self.db.put("request", row["request_id"], {**self.db.get("request", row["request_id"]),
                     "admitted": True, "status": "accepted"})
 
@@ -182,7 +173,16 @@ class ControlService:
         expired = row.get("cancel_expired", expired)
         self.db.put("request", request_id, {**row, "cancel_requested": True, "cancel_expired": expired})
         client = await self.pool.client(row["bucket_id"])
-        await client.cancel_input(row["native"])
+        try:
+            snapshot = await client.cancel(request_id, expired=expired)
+            self.db.put("request", request_id, {**self.db.get("request", request_id), "admitted": True})
+            if snapshot.get("result"):
+                result = snapshot["result"]
+                self.complete(ExecutionStatus(**{k: result.get(k) for k in ("request_id", "status", "error")}))
+                return
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
         self.complete(ExecutionStatus(request_id=request_id, status="failed" if expired else "cancelled",
                                      error="REQUEST_TIMEOUT" if expired else None))
 
@@ -199,7 +199,7 @@ class ControlService:
                     elif not row.get("admitted"):
                         await self.admit(row)
             except Exception:
-                log.warning("native request recovery pending request_id=%s", row["request_id"], exc_info=True)
+                log.warning("adapter request recovery pending request_id=%s", row["request_id"], exc_info=True)
 
         while True:
             await asyncio.gather(*(recover_request(row) for row in self.db.records("request")

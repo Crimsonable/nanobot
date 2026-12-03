@@ -1,0 +1,746 @@
+{
+  "$defs": {
+    "AgentEvent": {
+      "additionalProperties": false,
+      "description": "The existing OpenCode-compatible wire object; SSE IDs are separate.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": true,
+          "title": "Properties"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "properties"
+      ],
+      "title": "AgentEvent",
+      "type": "object"
+    },
+    "Attachment": {
+      "additionalProperties": false,
+      "properties": {
+        "attachment_id": {
+          "title": "Attachment Id",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "title": "Url",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "title": "Path",
+          "type": "string"
+        },
+        "requires_auth": {
+          "default": false,
+          "title": "Requires Auth",
+          "type": "boolean"
+        },
+        "filename": {
+          "default": "attachment.bin",
+          "title": "Filename",
+          "type": "string"
+        },
+        "content_type": {
+          "default": "application/octet-stream",
+          "title": "Content Type",
+          "type": "string"
+        },
+        "size": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "default": "",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "storage": {
+          "default": "",
+          "title": "Storage",
+          "type": "string"
+        },
+        "object_key": {
+          "default": "",
+          "title": "Object Key",
+          "type": "string"
+        },
+        "frontend_id": {
+          "default": "",
+          "title": "Frontend Id",
+          "type": "string"
+        },
+        "media_id": {
+          "default": "",
+          "title": "Media Id",
+          "type": "string"
+        },
+        "upload_type": {
+          "default": "",
+          "title": "Upload Type",
+          "type": "string"
+        },
+        "file_key": {
+          "default": "",
+          "title": "File Key",
+          "type": "string"
+        },
+        "image_key": {
+          "default": "",
+          "title": "Image Key",
+          "type": "string"
+        }
+      },
+      "title": "Attachment",
+      "type": "object"
+    },
+    "CancelRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "expired": {
+          "default": false,
+          "title": "Expired",
+          "type": "boolean"
+        }
+      },
+      "title": "CancelRequest",
+      "type": "object"
+    },
+    "EventFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "event": {
+          "enum": [
+            "opencode.event",
+            "adapter.session",
+            "adapter.result"
+          ],
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentEvent"
+            },
+            {
+              "$ref": "#/$defs/SessionTitle"
+            },
+            {
+              "$ref": "#/$defs/Result"
+            }
+          ],
+          "title": "Data"
+        }
+      },
+      "required": [
+        "sequence",
+        "event",
+        "data"
+      ],
+      "title": "EventFrame",
+      "type": "object"
+    },
+    "ExecutionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "submit": {
+          "$ref": "#/$defs/Submit"
+        },
+        "model_config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "submit"
+      ],
+      "title": "ExecutionRequest",
+      "type": "object"
+    },
+    "Identity": {
+      "additionalProperties": false,
+      "properties": {
+        "frontend_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Frontend Id",
+          "type": "string"
+        },
+        "user_id": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "User Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "frontend_id",
+        "user_id"
+      ],
+      "title": "Identity",
+      "type": "object"
+    },
+    "McpServer": {
+      "additionalProperties": false,
+      "properties": {
+        "transport": {
+          "default": "http",
+          "enum": [
+            "http",
+            "sse",
+            "stdio"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Command",
+          "type": "array"
+        }
+      },
+      "title": "McpServer",
+      "type": "object"
+    },
+    "RequestModel": {
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "enum": [
+            "openai-compatible",
+            "openai",
+            "anthropic",
+            "google"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "baseURL": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "apiKey": {
+          "format": "password",
+          "title": "Apikey",
+          "type": "string",
+          "writeOnly": true
+        },
+        "model": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "contextWindow": {
+          "default": 32768,
+          "minimum": 1,
+          "title": "Contextwindow",
+          "type": "integer"
+        },
+        "maxOutputTokens": {
+          "default": 8192,
+          "minimum": 1,
+          "title": "Maxoutputtokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "provider",
+        "baseURL",
+        "apiKey",
+        "model"
+      ],
+      "title": "RequestModel",
+      "type": "object"
+    },
+    "RequestSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "accepted",
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "session_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Title"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Result"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_sequence": {
+          "default": 0,
+          "title": "Last Sequence",
+          "type": "integer"
+        },
+        "collected": {
+          "default": false,
+          "title": "Collected",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request_id",
+        "session_id",
+        "status"
+      ],
+      "title": "RequestSnapshot",
+      "type": "object"
+    },
+    "Resources": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "mcp_servers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpServer"
+          },
+          "title": "Mcp Servers",
+          "type": "object"
+        },
+        "skills": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skills"
+        }
+      },
+      "title": "Resources",
+      "type": "object"
+    },
+    "RestoreSession": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/SessionArchive"
+        },
+        "workspace": {
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive",
+        "workspace"
+      ],
+      "title": "RestoreSession",
+      "type": "object"
+    },
+    "Result": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "content": {
+          "default": "",
+          "title": "Content",
+          "type": "string"
+        },
+        "attachments": {
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          },
+          "title": "Attachments",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "partial": {
+          "default": false,
+          "title": "Partial",
+          "type": "boolean"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "request_id",
+        "status"
+      ],
+      "title": "Result",
+      "type": "object"
+    },
+    "SessionArchive": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "title": "Format",
+          "type": "string"
+        },
+        "version": {
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "owner": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Owner",
+          "type": "object"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "payload": {
+          "title": "Payload"
+        }
+      },
+      "required": [
+        "format",
+        "session_id",
+        "owner",
+        "digest",
+        "payload"
+      ],
+      "title": "SessionArchive",
+      "type": "object"
+    },
+    "SessionInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "owner": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Owner",
+          "type": "object"
+        },
+        "workspace": {
+          "title": "Workspace",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        }
+      },
+      "required": [
+        "owner",
+        "workspace",
+        "id"
+      ],
+      "title": "SessionInfo",
+      "type": "object"
+    },
+    "SessionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "owner": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Owner",
+          "type": "object"
+        },
+        "workspace": {
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "workspace"
+      ],
+      "title": "SessionSpec",
+      "type": "object"
+    },
+    "SessionTitle": {
+      "additionalProperties": false,
+      "properties": {
+        "session_title": {
+          "title": "Session Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_title"
+      ],
+      "title": "SessionTitle",
+      "type": "object"
+    },
+    "Submit": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "chat_id": {
+          "minLength": 1,
+          "title": "Chat Id",
+          "type": "string"
+        },
+        "identity": {
+          "$ref": "#/$defs/Identity"
+        },
+        "content": {
+          "maxLength": 200000,
+          "title": "Content",
+          "type": "string"
+        },
+        "attachments": {
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          },
+          "maxItems": 32,
+          "title": "Attachments",
+          "type": "array"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "deadline_at": {
+          "title": "Deadline At",
+          "type": "number"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Id"
+        },
+        "model_config_ref": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Config Ref"
+        },
+        "stream": {
+          "default": false,
+          "title": "Stream",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "request_id",
+        "chat_id",
+        "identity",
+        "content",
+        "deadline_at"
+      ],
+      "title": "Submit",
+      "type": "object"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "properties": {
+        "input_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "reasoning_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Reasoning Tokens",
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Cache Read Tokens",
+          "type": "integer"
+        },
+        "cache_write_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Cache Write Tokens",
+          "type": "integer"
+        }
+      },
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ExecutionRequest"
+    },
+    {
+      "$ref": "#/$defs/RequestSnapshot"
+    },
+    {
+      "$ref": "#/$defs/EventFrame"
+    },
+    {
+      "$ref": "#/$defs/Resources"
+    },
+    {
+      "$ref": "#/$defs/RestoreSession"
+    },
+    {
+      "$ref": "#/$defs/SessionArchive"
+    },
+    {
+      "$ref": "#/$defs/SessionInfo"
+    },
+    {
+      "$ref": "#/$defs/SessionSpec"
+    },
+    {
+      "$ref": "#/$defs/CancelRequest"
+    }
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent Adapter Protocol 1.0"
+}

@@ -67,8 +67,8 @@ def test_all_services_use_one_source_mount_and_shared_opencode_binary():
             m["mountPath"] in {"/opt/app", "/opt/public", "/opt/opencode-plugin"} for m in mounts
         )
     mounts = runtime["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
-    assert any(m["mountPath"] == "/opt/opencode" and m["readOnly"] for m in mounts)
-    assert config.bucket.opencode.plugin_dir == Path("/mnt/source/opencode_plugin")
+    assert any(m["mountPath"] == "/opt/agent" and m["readOnly"] for m in mounts)
+    assert config.bucket.adapter.backend == "opencode"
     for name in ["Dockerfile.container_up", "Dockerfile.opencode"]:
         docker = (ROOT / name).read_text(encoding="utf-8")
         assert not any(
@@ -88,16 +88,16 @@ def test_all_services_use_one_source_mount_and_shared_opencode_binary():
     )
     for workload in [runtime, other]:
         volumes = {v["name"]: v for v in workload["spec"]["template"]["spec"]["volumes"]}
-        assert volumes["opencode"]["hostPath"] == {
+        assert volumes["engine"]["hostPath"] == {
             "path": "/data/opencode_backend_k8s/opencode",
             "type": "Directory",
         }
-    config.control.bucket_pool.opencode_host_path = "/custom/opencode"
+    config.control.bucket_pool.engine_host_path = "/custom/opencode"
     custom = BucketManager(config.control_config()).deployment(
         "opencode-bucket-web-test-0123456789ab", config.frontend_id, password="test"
     )
     volume = next(
-        v for v in custom["spec"]["template"]["spec"]["volumes"] if v["name"] == "opencode"
+        v for v in custom["spec"]["template"]["spec"]["volumes"] if v["name"] == "engine"
     )
     assert volume["hostPath"]["path"] == "/custom/opencode"
     native = yaml.safe_load(
@@ -195,7 +195,7 @@ def test_frontend_configuration_uses_common_pvc_without_global_credentials():
     cfg = config.bucket_config(
         ROOT / "config/opencode/frontends.json", "opencode-bucket-web-test-0123456789ab"
     )
-    assert cfg.opencode.config_file == Path("/mnt/common/web-test/config/opencode-server.json")
+    assert cfg.adapter.resources_file == Path("/mnt/common/web-test/config/agent-resources.json")
     assert cfg.permissions_file == Path("/mnt/common/web-test/config/user-permissions.yaml")
 
 
@@ -284,7 +284,7 @@ def test_bucket_upgrade_preserves_sleeping_and_running_replica_counts():
     output = render(config, {"items": current})
     assert [w["spec"]["replicas"] for w in output["items"]] == [0, 1]
     assert all(
-        w["spec"]["template"]["spec"]["containers"][0]["workingDir"] == "/opt/runtime-context"
+        w["spec"]["template"]["spec"]["containers"][0]["workingDir"] == "/mnt/source"
         for w in output["items"]
     )
     current[0]["metadata"]["labels"]["bucket-id"] = "another-bucket"

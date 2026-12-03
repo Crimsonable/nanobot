@@ -16,15 +16,16 @@ bash scripts/vendor_opencode_backend.sh
 | 用途 | 是否必需 | 构建命令 |
 | --- | --- | --- |
 | Gateway + CU + asset-sync 共用镜像 | 必需 | `docker build -f Dockerfile.container_up -t agent-container-up:opencode-2.3.2 .` |
-| OpenCode bucket 工具链 | 必需 | `docker build -f Dockerfile.opencode -t agent-opencode:opencode-2.3.2-bwrap011 .` |
+| Adapter + OpenCode bucket 工具链 | 必需 | `docker build -f Dockerfile.opencode -t agent-opencode:adapter-v1-opencode-2.3.2-bwrap011 .` |
 
 只需以上两个镜像。asset-sync 复用 `agent-container-up`；先放置 `vendor/zhicheng_sdk-0.14.5-py3-none-any.whl`，再运行 vendor 脚本准备共享运行环境的全部依赖。当前合并部署不需要单独构建 `Dockerfile.channel_gateway`。扩展服务镜像见[可选服务准备](DEPLOYMENT_OPTIONAL_SERVICES.md#2-准备镜像与配置)。
 
 | 核对项 | 命令 / 预期 |
 | --- | --- |
 | OpenCode 版本 | `vendor/opencode --version`，预期 2.3.2 |
-| bwrap 版本 | `docker run --rm --entrypoint sh agent-opencode:opencode-2.3.2-bwrap011 -c 'bwrap --version; dpkg-query -W bubblewrap; apt-mark showhold'` |
+| bwrap 版本 | `docker run --rm --entrypoint sh agent-opencode:adapter-v1-opencode-2.3.2-bwrap011 -c 'bwrap --version; dpkg-query -W bubblewrap; apt-mark showhold'` |
 | 固定 bwrap 包 | `bubblewrap=0.11.0-2+deb13u1`；目标节点仍需验证隔离和命令取消 |
+| Adapter 源码 | `agent_adapter/` 和 `agent_backend/` 必须随源码交付，桶镜像须重建为 Adapter 版本 |
 | 插件产物 | `opencode_plugin/dist/`、`opencode_plugin/package.json`、`opencode_plugin/snapshot.py` 必须随源码交付 |
 
 ## 2. 生成交付包
@@ -48,7 +49,7 @@ tar -tzf ../opencode-delivery/agent-source.tar.gz | grep -E 'opencode_plugin/(di
 | 镜像包 | 包内唯一镜像 | 等价的单独导出命令 |
 | --- | --- | --- |
 | `agent-container-up.tar` | `agent-container-up:opencode-2.3.2` | `docker save -o ../opencode-delivery/agent-container-up.tar agent-container-up:opencode-2.3.2` |
-| `agent-opencode.tar` | `agent-opencode:opencode-2.3.2-bwrap011` | `docker save -o ../opencode-delivery/agent-opencode.tar agent-opencode:opencode-2.3.2-bwrap011` |
+| `agent-opencode.tar` | `agent-opencode:adapter-v1-opencode-2.3.2-bwrap011` | `docker save -o ../opencode-delivery/agent-opencode.tar agent-opencode:adapter-v1-opencode-2.3.2-bwrap011` |
 
 | 交付文件 | 放到哪里 | 说明 |
 | --- | --- | --- |

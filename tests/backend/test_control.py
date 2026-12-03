@@ -84,7 +84,7 @@ async def test_uncertain_native_admission_reuses_durable_input_id(control):
     assert not row.get("admitted") and len(native.inputs) == 1
     native.submit = original
     again = await service.submit("web", Inbound(request_id="r", user_id="alice", content="hello"))
-    assert again["admitted"] and again["native"] == row["native"] and len(native.inputs) == 1
+    assert again["admitted"] and again["submit"] == row["submit"] and len(native.inputs) == 1
 
 
 @pytest.mark.asyncio
@@ -92,9 +92,9 @@ async def test_cancel_is_native_and_output_stays_pinned_until_collected(control)
     service = control.state.service
     row = await service.submit("web", Inbound(request_id="r", user_id="alice", content="hello"))
     native = await service.pool.client("b")
-    native.cancel_input = AsyncMock()
+    native.native.cancel_input = AsyncMock()
     await service.cancel("r")
-    native.cancel_input.assert_awaited_once_with(row["native"])
+    native.native.cancel_input.assert_awaited_once_with(native.service.record("r")["checkpoint"]["native"])
     assert service.db.get("request", "r")["result"]["status"] == "cancelled"
     assert service.pool.busy("b")
 
@@ -113,7 +113,7 @@ async def test_input_attachments_are_references_and_native_metadata_is_trusted(c
         ),
     )
     native = await service.pool.client("b")
-    message = native.history[row["native"]["session_id"]][0]
+    message = native.history[row["submit"]["session_id"]][0]
     assert "https://example.test/image.png" in message["text"]
     assert message["metadata"]["managed"]["request_id"] == "r"
 

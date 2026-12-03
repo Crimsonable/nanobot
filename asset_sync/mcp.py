@@ -5,6 +5,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from agent_backend.protocol import McpServer, Resources
+
 
 def catalog_server(config: object) -> dict:
     if not isinstance(config, dict):
@@ -15,24 +17,23 @@ def catalog_server(config: object) -> dict:
     if not isinstance(endpoint, str) or not endpoint.startswith(("http://", "https://")):
         raise ValueError("MCP endpoint must be an http(s) URL")
     # Sync policy: ignore catalog auth metadata and connect without authentication.
-    return {"type": "remote", "url": endpoint, "oauth": False}
+    return McpServer.model_validate({"transport": "sse" if config["transport"] == "sse" else "http",
+        "url": endpoint}).model_dump(exclude_unset=True)
 
 
 def update_servers(path: Path, desired: dict[str, dict], *, dry_run: bool = False) -> set[str]:
-    original = path.read_bytes()
-    config = json.loads(original)
+    original = path.read_bytes() if path.exists() else None
+    config = json.loads(original) if original else {"version": 1}
     if not isinstance(config, dict):
-        raise ValueError("OpenCode config must be an object")
-    mcp = config.setdefault("mcp", {})
-    if not isinstance(mcp, dict):
-        raise ValueError("mcp must be an object")
-    servers = mcp.setdefault("servers", {})
+        raise ValueError("Agent resource config must be an object")
+    servers = config.setdefault("mcp_servers", {})
     if not isinstance(servers, dict):
-        raise ValueError("mcp.servers must be an object")
+        raise ValueError("mcp_servers must be an object")
     changed = {name for name, value in desired.items() if servers.get(name) != value}
+    servers.update(desired)
+    Resources.model_validate(config)
     if not changed or dry_run:
         return changed
-    servers.update(desired)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
@@ -40,9 +41,9 @@ def update_servers(path: Path, desired: dict[str, dict], *, dry_run: bool = Fals
             temporary = Path(stream.name)
             json.dump(config, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
-        temporary.chmod(path.stat().st_mode & 0o777)
-        if path.read_bytes() != original:
-            raise RuntimeError("OpenCode config changed during sync; retry")
+        temporary.chmod(path.stat().st_mode & 0o777 if path.exists() else 0o640)
+        if (path.read_bytes() if path.exists() else None) != original:
+            raise RuntimeError("Agent resource config changed during sync; retry")
         os.replace(temporary, path)
     finally:
         if temporary is not None:

@@ -42,12 +42,13 @@ class Limits(AttachmentLimits):
     request_seconds: int = Field(default=600, ge=1)
 
 
-class OpenCodeConfig(StrictModel):
-    binary: Path = Path("/opt/opencode/opencode")
+class AdapterConfig(StrictModel):
+    backend: str = "opencode"
     port: int = Field(default=4096, ge=1024, le=65535)
     context_root: Path = Path("/opt/runtime-context")
-    config_file: Path = Path("/mnt/common/{frontend_id}/config/opencode-server.json")
-    plugin_dir: Path = Path("/mnt/source/opencode_plugin")
+    resources_file: Path = Path("/mnt/common/{frontend_id}/config/agent-resources.json")
+    driver_options: dict = Field(default_factory=dict)
+
 
 
 class SessionLoggingConfig(StrictModel):
@@ -133,7 +134,7 @@ class BucketSettings(StrictModel):
     state_root: Path = Path("/data/runtime")
     workspace_root: Path = Path("/mnt/env/workspaces")
     common_root: Path = Path("/mnt/common")
-    opencode: OpenCodeConfig = Field(default_factory=OpenCodeConfig)
+    adapter: AdapterConfig = Field(default_factory=AdapterConfig)
     permissions_file: Path | None = None
     logging_file: Path | None = None
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
@@ -166,14 +167,13 @@ class BucketConfig(BucketSettings):
             raise ValueError("pool bucket cannot have an exclusive owner")
         if self.frontend_id:
             frontend_segment(self.frontend_id)
-            for obj, name in [(self.opencode, "config_file"), (self, "permissions_file"),
+            for obj, name in [(self.adapter, "resources_file"), (self, "permissions_file"),
                               (self, "logging_file")]:
                 value = getattr(obj, name)
                 if value is not None:
                     setattr(obj, name, Path(value.as_posix().replace("{frontend_id}", self.frontend_id)))
         workspace = self.workspace_root.resolve()
-        protected = [self.state_root, self.opencode.context_root, self.opencode.config_file,
-                     self.opencode.plugin_dir]
+        protected = [self.state_root, self.adapter.context_root, self.adapter.resources_file]
         if self.permissions_file:
             protected.append(self.permissions_file)
         if self.logging_file:
@@ -212,12 +212,12 @@ class Frontend(StrictModel):
 class BucketPoolConfig(StrictModel):
     namespace: str = "opencode-sv"
     name_prefix: str = Field(default="opencode-bucket", pattern=r"^[a-z][a-z0-9-]{0,35}$")
-    image: str = "agent-opencode:opencode-2.3.2-bwrap011"
+    image: str = "agent-opencode:adapter-v1-opencode-2.3.2-bwrap011"
     image_pull_policy: Literal["Always", "IfNotPresent", "Never"] = "IfNotPresent"
     max_sessions_per_bucket: int = Field(default=16, ge=1)
     ready_timeout_seconds: int = Field(default=120, ge=1)
     sweep_interval_seconds: int = Field(default=10, ge=1)
-    opencode_host_path: str = "/data/opencode_backend_k8s/opencode"
+    engine_host_path: str = "/data/opencode_backend_k8s/opencode"
     data_pvc: str = "opencode-data-pvc"
     source_pvc: str = "opencode-source-pvc"
     common_pvc: str = "opencode-common-pvc"
@@ -362,7 +362,7 @@ class FrontendConfig(FrontendSettings):
                 raise ValueError("configuration must name a file below the frontend config directory")
             return target
 
-        values["opencode"]["config_file"] = frontend_path(self.bucket.opencode.config_file, "config")
+        values["adapter"]["resources_file"] = frontend_path(self.bucket.adapter.resources_file, "config")
         values["permissions_file"] = frontend_path(self.bucket.permissions_file, "config")
         values["logging_file"] = frontend_path(self.bucket.logging_file, "config")
         self.gateway_storage()  # Validate deployment paths; upload credentials stay in Gateway.

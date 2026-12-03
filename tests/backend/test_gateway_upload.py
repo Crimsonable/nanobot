@@ -12,7 +12,7 @@ from agent_backend.config import StorageConfig
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["web", "qxt", "feishu"])
-async def test_plugin_upload_goes_directly_to_gateway_and_is_idempotent(system, provider):
+async def test_adapter_upload_to_gateway_and_is_idempotent(system, provider):
     app, cu, _ = system
     gw = app.state.service
     gw.config.frontends["web"].provider = provider
@@ -43,8 +43,8 @@ async def test_plugin_upload_goes_directly_to_gateway_and_is_idempotent(system, 
 
         gw.channels.parsers["web"] = SimpleNamespace(upload_outbound_attachment=upload)
     await accept(system)
-    native = cu.db.get("request", "r")["native"]
-    headers = {"x-bucket-id": "b", "x-root-session-id": native["session_id"]}
+    native = cu.db.get("request", "r")["submit"]
+    headers = {"x-bucket-id": "b", "x-adapter-token": "test", "x-root-session-id": native["session_id"]}
     params = {"filename": "report.txt", "sha256": hashlib.sha256(b"report").hexdigest()}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://gw"
@@ -97,8 +97,8 @@ async def test_cancel_during_upload_prevents_attachment_joining_reply(system):
 
     gw.artifacts.upload = upload
     headers = {
-        "x-bucket-id": "b",
-        "x-root-session-id": cu.db.get("request", "r")["native"]["session_id"],
+        "x-bucket-id": "b", "x-adapter-token": "test",
+        "x-root-session-id": cu.db.get("request", "r")["submit"]["session_id"],
     }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://gw"

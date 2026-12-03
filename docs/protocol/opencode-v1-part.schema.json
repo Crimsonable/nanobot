@@ -1,0 +1,1255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent opencode-v1 part (frozen from @opencode/schema 2.3.2)",
+  "$ref": "#/$defs/SessionV1.Part",
+  "$defs": {
+    "Session.ID": {
+      "type": "string",
+      "pattern": "^ses"
+    },
+    "SessionV1.TextPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "synthetic": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ignored": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "end": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "start"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "text"
+      ],
+      "additionalProperties": true
+    },
+    "Provider.ID": {
+      "type": "string"
+    },
+    "SessionV1.SubtaskPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "subtask"
+          ]
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "providerID": {
+                  "$ref": "#/$defs/Provider.ID"
+                },
+                "modelID": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "providerID",
+                "modelID"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "prompt",
+        "description",
+        "agent"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.ReasoningPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "reasoning"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "end": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "start"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "text",
+        "time"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.FilePartSourceText": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "value",
+        "start",
+        "end"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.FileSource": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/SessionV1.FilePartSourceText"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "file"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "type",
+        "path"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.Range": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "character": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "line",
+            "character"
+          ],
+          "additionalProperties": true
+        },
+        "end": {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "character": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "line",
+            "character"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.SymbolSource": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/SessionV1.FilePartSourceText"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "symbol"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/SessionV1.Range"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "text",
+        "type",
+        "path",
+        "range",
+        "name",
+        "kind"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.ResourceSource": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/SessionV1.FilePartSourceText"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "resource"
+          ]
+        },
+        "clientName": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "type",
+        "clientName",
+        "uri"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.FilePartSource": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionV1.FileSource"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.SymbolSource"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.ResourceSource"
+        }
+      ]
+    },
+    "SessionV1.FilePart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "file"
+          ]
+        },
+        "mime": {
+          "type": "string"
+        },
+        "filename": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionV1.FilePartSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "mime",
+        "url"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.ToolStatePending": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        "input": {
+          "type": "object"
+        },
+        "raw": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "raw"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.ToolStateRunning": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "running"
+          ]
+        },
+        "input": {
+          "type": "object"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "start"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "time"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.ToolStateCompleted": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "completed"
+          ]
+        },
+        "input": {
+          "type": "object"
+        },
+        "output": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "compacted": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "additionalProperties": true
+        },
+        "attachments": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SessionV1.FilePart"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "output",
+        "title",
+        "metadata",
+        "time"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.ToolStateError": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "error"
+          ]
+        },
+        "input": {
+          "type": "object"
+        },
+        "error": {
+          "type": "string"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "status",
+        "input",
+        "error",
+        "time"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.ToolState": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionV1.ToolStatePending"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.ToolStateRunning"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.ToolStateCompleted"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.ToolStateError"
+        }
+      ]
+    },
+    "SessionV1.ToolPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool"
+          ]
+        },
+        "callID": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionV1.ToolState"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "callID",
+        "tool",
+        "state"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.StepStartPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "step-start"
+          ]
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.StepFinishPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "step-finish"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost": {
+          "type": "number"
+        },
+        "tokens": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "input": {
+              "type": "number"
+            },
+            "output": {
+              "type": "number"
+            },
+            "reasoning": {
+              "type": "number"
+            },
+            "cache": {
+              "type": "object",
+              "properties": {
+                "read": {
+                  "type": "number"
+                },
+                "write": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "read",
+                "write"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "input",
+            "output",
+            "reasoning",
+            "cache"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "reason",
+        "cost",
+        "tokens"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.SnapshotPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "snapshot"
+          ]
+        },
+        "snapshot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "snapshot"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.PatchPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "patch"
+          ]
+        },
+        "hash": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "hash",
+        "files"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.AgentPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "agent"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "end": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "value",
+                "start",
+                "end"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "APIError": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "APIError"
+          ]
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "statusCode": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "isRetryable": {
+              "type": "boolean"
+            },
+            "responseHeaders": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "responseBody": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "metadata": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "message",
+            "isRetryable"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.RetryPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "retry"
+          ]
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "error": {
+          "$ref": "#/$defs/APIError"
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "attempt",
+        "error",
+        "time"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.CompactionPart": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^prt"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "messageID": {
+          "type": "string",
+          "pattern": "^msg"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "compaction"
+          ]
+        },
+        "auto": {
+          "type": "boolean"
+        },
+        "overflow": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tail_start_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^msg"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "sessionID",
+        "messageID",
+        "type",
+        "auto"
+      ],
+      "additionalProperties": true
+    },
+    "SessionV1.Part": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionV1.TextPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.SubtaskPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.ReasoningPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.FilePart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.ToolPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.StepStartPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.StepFinishPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.SnapshotPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.PatchPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.AgentPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.RetryPart"
+        },
+        {
+          "$ref": "#/$defs/SessionV1.CompactionPart"
+        }
+      ]
+    }
+  }
+}

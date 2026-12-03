@@ -67,7 +67,7 @@ def test_cross_frontend_configuration_paths_fail_closed(registry):
         frontend = config.frontend("web-a")
         wrong = path.parent / "web-b"
         if section == "opencode":
-            frontend.bucket.opencode.config_file = wrong / "opencode-server.json"
+            frontend.bucket.adapter.resources_file = wrong / "opencode-server.json"
         else:
             setattr(frontend.bucket, section, wrong / "user-permissions.yaml")
         with pytest.raises(ValueError, match="must belong to this frontend"):
@@ -82,7 +82,7 @@ def test_configuration_and_content_cannot_swap_subtrees(registry, section):
     frontend = config.frontend("web-a")
     own = path.parent / frontend.frontend_id
     if section == "opencode":
-        frontend.bucket.opencode.config_file = own / "app/opencode-server.json"
+        frontend.bucket.adapter.resources_file = own / "app/opencode-server.json"
     elif section == "permissions_file":
         frontend.bucket.permissions_file = own / "app/user-permissions.yaml"
     elif section == "storage":
