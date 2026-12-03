@@ -27,6 +27,8 @@ class AdapterService:
         self.db.db.execute("""CREATE TABLE IF NOT EXISTS adapter_events (
             request_id TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL,
             PRIMARY KEY(request_id,seq))""")
+        # Preserve existing payloads and replay cursors when upgrading the public event name.
+        self.db.db.execute("UPDATE adapter_events SET name='adapter.event' WHERE name='opencode.event'")
 
     def last_sequence(self, rid):
         return self.db.db.execute("SELECT COALESCE(MAX(seq),0) FROM adapter_events WHERE request_id=?", (rid,)).fetchone()[0]
@@ -132,7 +134,7 @@ class AdapterService:
         for event in observation.events:
             key = digest([rid, event.id])
             if not self.db.seen("agent_event", key):
-                self.append(rid, "opencode.event", event.model_dump(mode="json"))
+                self.append(rid, "adapter.event", event.model_dump(mode="json"))
                 self.db.accept("agent_event", key)
         if observation.events:
             latest["status"] = "running"

@@ -10,6 +10,7 @@ from support import LocalControl
 
 from agent_backend.config import ControlConfig, GatewaySettings
 from agent_backend.ingress import Inbound
+from channel_gateway.channel_service import ChannelService
 from channel_gateway.intake_queue import IntakeQueue
 from channel_gateway.server import create_app
 
@@ -145,11 +146,32 @@ async def test_missing_bucket_finishes_without_engine_connection(system):
 
 @pytest.mark.asyncio
 async def test_async_delivery_uses_only_live_context_and_has_no_outbox(system):
-    gw = system[0].state.service
-    await accept(system, sync=False)
+    app = system[0]
+    gw = app.state.service
+    gw.backend.stream = AsyncMock(side_effect=AssertionError("async delivery must not consume SSE"))
+    adapter = await gw.backend.client("b")
+    adapter.events = AsyncMock(side_effect=AssertionError("async delivery must not read event pages"))
+    gw.channels = ChannelService(gw.config)
+    sender = AsyncMock()
+    gw.channels.parsers["web"] = SimpleNamespace(post_message=sender, stop=lambda: None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw") as http:
+        response = await http.post("/inbound/web", json={"request_id": "r", "user_id": "alice",
+            "chat_id": "chat", "content": "hello", "metadata": {"provider": "forged", "frontend_id": "forged"}})
+    assert response.status_code == 200 and response.headers["content-type"].startswith("application/json")
+    assert response.json()["request_id"] == "r" and response.json()["status"] != "completed"
+    sender.assert_not_awaited()
     system[2].answer(system[1].db.get("request", "r"))
     await asyncio.wait_for(asyncio.gather(*gw.tasks), 5)
-    gw.channels.deliver.assert_awaited_once()
+    sender.assert_awaited_once()
+    payload = sender.call_args.kwargs["payload"]
+    assert payload["content"] == "done" and payload["chat_id"] == "chat" and payload["attachments"] == []
+    assert payload["metadata"]["request_id"] == "r"
+    assert payload["metadata"]["user_id"] == "alice"
+    assert payload["metadata"]["frontend_id"] == "web" and payload["metadata"]["provider"] == "web"
+    assert payload["metadata"]["session_title"] == "Generated conversation title"
+    assert payload["metadata"]["usage"]["output_tokens"] == 4
+    gw.backend.stream.assert_not_awaited()
+    adapter.events.assert_not_awaited()
     assert not gw.db.records("request")
 
 

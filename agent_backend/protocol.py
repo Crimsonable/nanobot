@@ -60,12 +60,12 @@ class SessionTitle(StrictModel):
 
 class EventFrame(StrictModel):
     sequence: int = Field(ge=1)
-    event: Literal["opencode.event", "adapter.session", "adapter.result"]
+    event: Literal["adapter.event", "adapter.session", "adapter.result"]
     data: AgentEvent | SessionTitle | Result
 
     @model_validator(mode="after")
     def payload_type(self):
-        expected = {"opencode.event": AgentEvent, "adapter.session": SessionTitle, "adapter.result": Result}
+        expected = {"adapter.event": AgentEvent, "adapter.session": SessionTitle, "adapter.result": Result}
         if not isinstance(self.data, expected[self.event]):
             raise ValueError("event name and payload do not match")
         return self

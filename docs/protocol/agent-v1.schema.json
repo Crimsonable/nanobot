@@ -130,7 +130,7 @@
         },
         "event": {
           "enum": [
-            "opencode.event",
+            "adapter.event",
             "adapter.session",
             "adapter.result"
           ],

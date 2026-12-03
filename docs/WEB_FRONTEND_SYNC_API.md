@@ -293,7 +293,7 @@ AI 生成文件由 `publish_attachment` 由插件直接调用 Gateway，Gateway 
 
 `user_id` 是用户标识，`chat_id` 是业务会话标识，`request_id` 是单条消息编号。OpenCode 内部 `session_id` 由后端维护，前端不需要填写；详见 [日志与 ID 约定](SESSION_LOGGING.md)。
 
-异步接口 `POST /inbound/{frontend_id}` 立即返回请求状态，最终通过渠道/回调发送回复；同步与异步调用不能共用同一 `request_id`。同步与异步请求均直接调用 Gateway。同步模式无需业务回调；异步接入的 `send_msg_url` 用于指定回复回调地址。
+异步接口 `POST /inbound/{frontend_id}` 在 CU 接收请求后返回 JSON 请求状态，后台读取最终结果并通过渠道/回调发送回复，不订阅 SSE；同步与异步调用不能共用同一 `request_id`。同步与异步请求均直接调用 Gateway。同步模式无需业务回调；异步接入的 `send_msg_url` 用于指定回复回调地址。
 
 附件链路说明见 [附件协议](ATTACHMENT_UPLOAD_API.md)。
 
@@ -304,6 +304,8 @@ Web 调用 `POST /inbound-sync/{frontend_id}` 并设置 `stream: true`，提交�
 已有请求使用 `GET /requests/{frontend_id}/{request_id}/events` 订阅，不再次提交请求。POST 携带 `Last-Event-ID` 时要求指定已有 request_id，同样只连接上游。请求归属由 CU 校验。
 
 Gateway 逐字节转发上游响应体，包括事件名、id、data、注释心跳、retry 和未知扩展字段；不转换 JSON、不增加 gateway.start/session/result/error，不重编号、不存储事件、不自动重连或合成补偿事件。查询参数和 Last-Event-ID 直接传给上游，语义和错误由上游决定。
+
+SSE 外层事件名统一为 `adapter.event`（消息、工具等事件）、`adapter.session`（标题）、`adapter.result`（最终结果）。`adapter.event` 的 data 保留 `{id,type,properties}`，内层 `message.*`、`session.*`、permission/question 类型不变，所有现有事件和 delta 继续输出。前端监听 `adapter.event`，历史重放也使用该名称。
 
 使用 `Last-Event-ID` 或 `after`，游标由 Adapter 校验和解释。收到 `adapter.result` 后，上游结束本请求的流。
 

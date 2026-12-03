@@ -41,7 +41,7 @@ CU 以 Pod 为单位调度桶；Pod 入口 `python -m agent_adapter`。Adapter �
 
 保留当前项目对外 `{id,type,properties}` 事件对象及 `message.updated`、`message.part.updated`、`message.part.delta`、`session.status`、permission/question 等语义。具体支持事件和字段以随代码发布的事件 Schema 为准；不宣称实现全部 OpenCode API。
 
-SSE `event: opencode.event` 的 data 直接为该对象，传输 `id` 为 Adapter 的请求内单调整数游标；对象 id 是事件去重身份，二者不能混用。Adapter 控制帧为 `adapter.session` 和 `adapter.result`。Gateway 逐字节转发 Adapter SSE（包含这些控制帧），不增加 gateway.* 包装，也不保存自己的事件日志或游标。
+SSE `event: adapter.event` 的 data 直接为该对象，传输 `id` 为 Adapter 的请求内单调整数游标；对象 id 是事件去重身份，二者不能混用。Adapter 控制帧为 `adapter.session` 和 `adapter.result`。Gateway 逐字节转发 Adapter SSE（包含这些控制帧），不增加 gateway.* 包装，也不保存自己的事件日志或游标。所有现有事件类型与 delta 均保留，不增加展示筛选或增量合并。升级时 Adapter 将历史事件的旧外层名称改为 `adapter.event`，事件内容、对象 ID 和续传序号保持不变。
 
 每个请求、message、part、tool 的身份在重放中稳定。去重、投影 checkpoint、事件序号在同一事务提交。重复传输不重复追加 delta。断线丢失的原生 token delta 不伪造；通过完整 part 更新补齐。最后的 result 是快照，不能追加为另一段正文。
 
@@ -77,4 +77,4 @@ SSE `event: opencode.event` 的 data 直接为该对象，传输 `id` 为 Adapte
 {"id":"e1","type":"message.part.delta","properties":{"sessionID":"ses_a","messageID":"msg_a","partID":"prt_a","field":"text","delta":"好"}}
 ```
 
-未映射的原生事件不透传为新的事件类型。事件对象 id 在请求内稳定；Gateway 的 SSE id 与 Adapter 游标分别管理，均可独立续传。结果快照中的 `usage` 仅统计根会话本请求步骤，子会话仍作为事件输出。升级 profile 需明确版本，禁止改变现有字段含义。
+未映射的原生事件不透传为新的事件类型。事件对象 id 在请求内稳定；SSE id 由 Adapter 管理，Gateway 原样转发，续传由 Adapter 处理。结果快照中的 `usage` 仅统计根会话本请求步骤，子会话仍作为事件输出。升级 profile 需明确版本，禁止改变现有字段含义。

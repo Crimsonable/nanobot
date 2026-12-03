@@ -48,6 +48,23 @@ class AdapterConfig(StrictModel):
     context_root: Path = Path("/opt/runtime-context")
     resources_file: Path = Path("/mnt/common/{frontend_id}/config/agent-resources.json")
     driver_options: dict = Field(default_factory=dict)
+    source_dirs: list[str] = Field(default_factory=lambda: ["agent_adapter", "opencode_plugin"])
+
+    @field_validator("source_dirs")
+    @classmethod
+    def validate_source_dirs(cls, values):
+        if "agent_adapter" not in values:
+            raise ValueError("source_dirs must include agent_adapter")
+        for value in values:
+            path = PurePosixPath(value)
+            if (not path.parts or path.is_absolute() or ".." in path.parts
+                    or "\\" in value or path.as_posix() != value):
+                raise ValueError("source_dirs must name directories relative to /mnt/source")
+        paths = [PurePosixPath(value) for value in values]
+        if any(a.is_relative_to(b) or b.is_relative_to(a)
+               for i, a in enumerate(paths) for b in paths[i + 1:]):
+            raise ValueError("source_dirs must not overlap")
+        return values
 
 
 

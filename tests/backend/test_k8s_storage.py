@@ -27,7 +27,7 @@ def test_shared_instructions_use_the_bucket_container_mount():
     )
 
 
-def test_all_services_use_one_source_mount_and_shared_opencode_binary():
+def test_services_mount_source_but_buckets_only_mount_adapter_and_plugin():
     config = load_frontends(ROOT / "config/opencode/frontends.json").frontend("web-test")
     workloads = []
     for path in [
@@ -53,16 +53,19 @@ def test_all_services_use_one_source_mount_and_shared_opencode_binary():
             for v in pod["volumes"]
             if v.get("persistentVolumeClaim", {}).get("claimName") == "opencode-source-pvc"
         )
-        target = "/mnt/source"
-        assert any(
-            m["name"] == source["name"] and m["mountPath"] == target and m["readOnly"]
-            for m in mounts
-        )
+        source_mounts = [m for m in mounts if m["name"] == source["name"]]
+        if deployment is runtime:
+            assert source_mounts == [
+                {"name": source["name"], "mountPath": "/mnt/source/agent_adapter", "subPath": "agent_adapter", "readOnly": True},
+                {"name": source["name"], "mountPath": "/mnt/source/opencode_plugin", "subPath": "opencode_plugin", "readOnly": True},
+            ]
+        else:
+            assert len(source_mounts) == 1
+            assert source_mounts[0]["mountPath"] == "/mnt/source" and source_mounts[0]["readOnly"]
         assert container["workingDir"] == (
             "/opt/runtime-context" if container["name"] == "opencode" else container["workingDir"]
         )
         assert pod["nodeSelector"] == {"opencode-runtime": "true"}
-        assert len([m for m in mounts if m["name"] == source["name"]]) == 1
         assert not any(
             m["mountPath"] in {"/opt/app", "/opt/public", "/opt/opencode-plugin"} for m in mounts
         )
@@ -129,7 +132,9 @@ def test_original_pvc_mounts_match_control_and_dynamic_buckets():
                 "opencode-data-pvc",
                 False,
             ),
-            ("/mnt/source", "opencode-source-pvc", True),
+            *[(path, "opencode-source-pvc", True) for path in (
+                ["/mnt/source"] if deployment is control else
+                ["/mnt/source/agent_adapter", "/mnt/source/opencode_plugin"])],
             (
                 "/mnt/common" if deployment is control else "/mnt/common/web-test/app",
                 "opencode-common-pvc",

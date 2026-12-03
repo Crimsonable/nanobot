@@ -101,7 +101,8 @@ class BucketManager:
                 {"name": "data", "mountPath": "/data"},
                 {"name": "workspace", "mountPath": str(PurePosixPath("/mnt/env") / workspace_subpath),
                  "subPath": str(workspace_subpath)},
-                {"name": "source", "mountPath": "/mnt/source", "readOnly": True},
+                *[{"name": "source", "mountPath": str(PurePosixPath("/mnt/source") / directory),
+                   "subPath": directory, "readOnly": True} for directory in runtime.adapter.source_dirs],
                 {"name": "engine", "mountPath": "/opt/agent", "readOnly": True},
                 {"name": "common", "mountPath": str(PurePosixPath(runtime.common_root.as_posix()) / frontend_id / "app"),
                  "subPath": frontend_id + "/app", "readOnly": True},
@@ -147,7 +148,7 @@ class BucketManager:
         workspace = workspace_path(runtime.workspace_root, runtime.owner).as_posix()
         state = runtime.state_root.as_posix()
         access = policy["filesystem"]["workspace"]
-        mounts = [m for m in container["volumeMounts"] if m["name"] not in {"data", "workspace", "source"}
+        mounts = [m for m in container["volumeMounts"] if m["name"] not in {"data", "workspace"}
                   and m.get("subPath") != self.config.frontend_config_path.name]
         mounts.append({"name": "data", "mountPath": state,
                        "subPath": str(PurePosixPath(state).relative_to("/data"))})
@@ -157,7 +158,6 @@ class BucketManager:
         else:
             mounts.append({"name": "workspace", "mountPath": workspace,
                 "subPath": str(PurePosixPath(workspace).relative_to("/mnt/env")), "readOnly": access == "read_only"})
-        mounts.append({"name": "source", "mountPath": "/mnt/source", "readOnly": True})
         for mount in runtime.mounts:
             access = policy["filesystem"]["mounts"].get(mount.name, mount.access)
             if access == "none":

@@ -4,7 +4,9 @@
 
 CU 调度桶 Pod。Pod 入口运行 `python -m agent_adapter`，Adapter 启动并管理 Agent 子进程。无需新增 Service、sidecar 或第二套桶调度器。默认 Adapter 监听 4096，OpenCode 子进程仅监听 127.0.0.1:4097。探针和 CU/Gateway 访问 `/v1`，使用 `ADAPTER_TOKEN`。
 
-`Dockerfile.opencode` 现在同时安装 backend/toolchain 依赖，必须重新构建镜像并使用新标签，不能只更新挂载源码。源代码挂载必须包含 `agent_adapter`、`agent_backend`、构建后的 `opencode_plugin`。原引擎目录挂到 `/opt/agent`。现有 PVC、Kubernetes 标签、桶 ID 和 `state_root/opencode-home` 保持兼容。
+`Dockerfile.opencode` 同时安装 backend/toolchain 依赖及共享 `agent_backend` 包，必须重新构建镜像并使用新标签，不能只更新挂载源码。pool 和 individual 桶均只读挂载 `/mnt/source/agent_adapter`、`/mnt/source/opencode_plugin` 两个源码子目录，不挂载整个仓库。共享包更新也须重建桶镜像，保持它与 Adapter 源码版本一致。原引擎目录挂到 `/opt/agent`。现有 PVC、Kubernetes 标签、桶 ID 和 `state_root/opencode-home` 保持兼容。
+
+`adapter.source_dirs` 声明相对 source PVC 的源码目录，默认 `["agent_adapter", "opencode_plugin"]`；必须包含 `agent_adapter`，禁止根目录、绝对路径、上级路径及重叠目录。使用其他 Driver 或自定义插件路径时同步配置插件子目录；CU 只按该通用配置生成 `subPath` 挂载，不解析 Driver 私有选项。
 
 ## 从直连版本升级
 

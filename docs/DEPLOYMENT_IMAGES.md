@@ -25,7 +25,7 @@ bash scripts/vendor_opencode_backend.sh
 | OpenCode 版本 | `vendor/opencode --version`，预期 2.3.2 |
 | bwrap 版本 | `docker run --rm --entrypoint sh agent-opencode:adapter-v1-opencode-2.3.2-bwrap011 -c 'bwrap --version; dpkg-query -W bubblewrap; apt-mark showhold'` |
 | 固定 bwrap 包 | `bubblewrap=0.11.0-2+deb13u1`；目标节点仍需验证隔离和命令取消 |
-| Adapter 源码 | `agent_adapter/` 和 `agent_backend/` 必须随源码交付，桶镜像须重建为 Adapter 版本 |
+| Adapter 源码 | 桶仅挂载 `agent_adapter/` 与插件目录；`agent_backend/` 在构建桶镜像时安装，共享包更新须重建镜像；CU/Gateway 仍从交付源码加载共享包 |
 | 插件产物 | `opencode_plugin/dist/`、`opencode_plugin/package.json`、`opencode_plugin/snapshot.py` 必须随源码交付 |
 
 ## 2. 生成交付包

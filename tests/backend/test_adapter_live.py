@@ -92,7 +92,8 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
                     body = {"request_id": "r", "user_id": "alice", "content": "hello", "stream": True}
                     response = await http.post("/inbound-sync/web", json=body)
                     assert response.status_code == 200, response.text
-                    assert 'event: opencode.event' in response.text
+                    assert 'event: adapter.event' in response.text
+                    assert 'event: opencode.event' not in response.text
                     frames = response.text.split("\n\n")
                     final = next(f for f in frames if "event: adapter.result" in f)
                     result = json.loads(next(line[6:] for line in final.splitlines() if line.startswith("data: ")))

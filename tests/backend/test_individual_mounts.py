@@ -43,8 +43,10 @@ def test_individual_mounts_only_user_and_bucket_data_with_native_shell_config(se
                                    "subPath": "workspaces/web/alice", "readOnly": True}
     assert mounts["data"]["mountPath"] == f"/data/runtime/web/{bid}"
     assert mounts["data"]["subPath"] == f"runtime/web/{bid}"
-    assert mounts["source"]["mountPath"] == "/mnt/source"
-    assert mounts["source"]["readOnly"]
+    assert [m for m in container["volumeMounts"] if m["name"] == "source"] == [
+        {"name": "source", "mountPath": "/mnt/source/agent_adapter", "subPath": "agent_adapter", "readOnly": True},
+        {"name": "source", "mountPath": "/mnt/source/opencode_plugin", "subPath": "opencode_plugin", "readOnly": True},
+    ]
     assert mounts["shared-docs"]["subPath"] == "shared/docs"
     assert mounts["shared-docs"]["readOnly"]
     all_mounts = container["volumeMounts"]

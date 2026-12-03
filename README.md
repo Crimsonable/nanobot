@@ -58,7 +58,7 @@ python -m container_up --config config/opencode/frontends.json
 | 构建 / 导入镜像、安装源码和程序 | [镜像与文件准备](docs/DEPLOYMENT_IMAGES.md) |
 | 更新、配置细节、验收与卸载 | [部署文档导航](docs/DEPLOYMENT_MANUAL.md) |
 
-主服务与 MCP 源码、opencode_plugin 放入服务器 source 目录，只读挂载到 /mnt/source。OpenCode 二进制单独放入服务器 opencode/opencode，所有桶只读使用同一份文件。更新这些源码、插件或二进制后重启受影响服务；Python/系统依赖变化需重建运行镜像。asset-sync 同样挂载 source，复用 Gateway/CU 的 `agent-container-up` 镜像；镜像只需主服务与 bucket 两种，分别导出为独立 tar。
+主服务与 MCP 源码、opencode_plugin 放入服务器 source 目录。主服务只读挂载 /mnt/source；pool 和 individual 桶只读挂载其中的 agent_adapter 与 opencode_plugin 两个子目录，共享 agent_backend 包安装在桶镜像中。OpenCode 二进制单独放入服务器 opencode/opencode，所有桶只读使用同一份文件。更新挂载源码、插件或二进制后重启受影响服务；共享包 agent_backend 或 Python/系统依赖变化需重建桶镜像。asset-sync 同样挂载 source，复用 Gateway/CU 的 `agent-container-up` 镜像；镜像只需主服务与 bucket 两种，分别导出为独立 tar。
 
 ## 验证
 

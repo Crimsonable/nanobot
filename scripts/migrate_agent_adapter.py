@@ -3,7 +3,7 @@ import argparse
 import copy
 import json
 import sqlite3
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -31,6 +31,9 @@ def convert_configuration(raw):
         native["port"] = 4097 if port != 4097 else 4098
         bucket["adapter"] = {"backend": "opencode", "port": port,
             "context_root": context, "driver_options": native}
+        if "plugin_dir" in native:
+            plugin = PurePosixPath(native["plugin_dir"]).relative_to("/mnt/source")
+            bucket["adapter"]["source_dirs"] = ["agent_adapter", plugin.as_posix()]
     FrontendsConfig.model_validate(value)
     return value
 

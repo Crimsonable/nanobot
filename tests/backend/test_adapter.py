@@ -12,7 +12,7 @@ from support import LocalAdapter
 from agent_backend.config import BucketConfig
 from agent_backend.journal import Journal
 from agent_backend.models import Identity, Submit
-from agent_backend.protocol import Resources
+from agent_backend.protocol import EventFrame, Resources
 from agent_adapter.service import AdapterService
 from agent_adapter.drivers.opencode.driver import OpenCodeDriver
 from scripts.migrate_agent_adapter import convert_configuration, migrate_control
@@ -38,7 +38,8 @@ async def request(adapter):
 
 
 @pytest.mark.asyncio
-async def test_adapter_restart_replays_durable_events_without_reexecution(tmp_path):
+@pytest.mark.parametrize("legacy_names", [False, True])
+async def test_adapter_restart_replays_durable_events_without_reexecution(tmp_path, legacy_names):
     adapter = LocalAdapter(runtime(tmp_path))
     try:
         value = await request(adapter)
@@ -49,13 +50,21 @@ async def test_adapter_restart_replays_durable_events_without_reexecution(tmp_pa
         adapter.native.answer({"submit": value, "request_id": "r"})
         first = await adapter.events("r")
         assert first["events"][-1]["event"] == "adapter.result"
+        assert "adapter.event" in {frame["event"] for frame in first["events"]}
+        for frame in first["events"]:
+            EventFrame.model_validate(frame)
         assert not (await adapter.status())["busy"]
+        if legacy_names:
+            adapter.service.db.db.execute("UPDATE adapter_events SET name='opencode.event' WHERE name='adapter.event'")
         adapter.service.db.close()
         adapter.service = AdapterService(adapter.service.config, adapter.driver)
         adapter.app.state.service.db = adapter.service.db
         assert (await adapter.request("r"))["result"]["content"] == "done"
         assert (await adapter.events("r")) == first
         assert len(adapter.native.submissions) == 1
+        replay = await adapter.http.get("/v1/requests/r/events/stream")
+        assert "event: adapter.event\n" in replay.text
+        assert "event: opencode.event\n" not in replay.text
         cursor = first["last_sequence"]
         response = await adapter.http.get("/v1/requests/r/events/stream", headers={"Last-Event-ID": str(cursor)})
         assert response.status_code == 200 and response.text == ""
