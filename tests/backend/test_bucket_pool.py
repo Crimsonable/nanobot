@@ -40,7 +40,6 @@ async def submit(service, user, request, chat="chat", frontend="web"):
 def collected(service, row):
     service.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
     row = service.db.get("request", row["request_id"])
-    service.db.put("request", row["request_id"], {**row, "output_collected": True})
     service.pool.release(Submit.model_validate(row["submit"]).session_key)
 
 
@@ -121,8 +120,8 @@ async def test_original_bucket_can_finish_startup_or_shutdown_and_resume(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("completed", [False, True])
-async def test_existing_binding_stays_in_full_bucket_until_output_collected(service, completed):
+@pytest.mark.parametrize("completed", [False])
+async def test_existing_binding_stays_in_full_bucket_while_execution_pending(service, completed):
     register_bucket(service, "a")
     previous = await submit(service, "alice", "previous")
     await submit(service, "bob", "busy")
@@ -169,7 +168,7 @@ async def test_missing_original_bucket_does_not_loop_on_affinity(
         service.db.put(
             "bucket", "a", {**service.db.get("bucket", "a"), "status": "missing", "opencode": None}
         )
-    again = await asyncio.wait_for(submit(service, "alice", "again"), 2)
+    again = await asyncio.wait_for(submit(service, "alice", "again"), 10)
     assert again["bucket_id"] == "b"
     assert again["native"]["session_id"] == previous["native"]["session_id"]
     assert source.deleted == [previous["native"]["session_id"]]

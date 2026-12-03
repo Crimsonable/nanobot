@@ -186,6 +186,13 @@ class ControlService:
         self.complete(ExecutionStatus(request_id=request_id, status="failed" if expired else "cancelled",
                                      error="REQUEST_TIMEOUT" if expired else None))
 
+    async def observe(self, row):
+        from agent_backend.execution import execution_status
+        client = await self.pool.client(row["bucket_id"])
+        result = await execution_status(client, row)
+        if result:
+            self.complete(result)
+
     async def recover(self):
         async def recover_request(row):
             try:
@@ -194,6 +201,11 @@ class ControlService:
                     row = self.db.get("request", row["request_id"])
                     if row.get("result"):
                         return
+                    if row.get("admitted"):
+                        await self.observe(row)
+                        row = self.db.get("request", row["request_id"])
+                        if row.get("result"):
+                            return
                     if row.get("cancel_requested") or row["submit"]["deadline_at"] <= time.time():
                         await self.cancel(row["request_id"], expired=not row.get("cancel_requested"))
                     elif not row.get("admitted"):
@@ -276,17 +288,6 @@ def create_app(config: ControlConfig) -> FastAPI:
         async with service.session_locks.setdefault(key, asyncio.Lock()):
             await service.cancel(request_id)
         return service.db.get("request", request_id)
-
-    @app.post("/internal/requests/{frontend_id}/{request_id}/collected")
-    async def collected(frontend_id: str, request_id: str, result: ExecutionStatus):
-        await query(frontend_id, request_id)
-        if result.request_id != request_id:
-            raise ValueError("result identity mismatch")
-        service.complete(result)
-        row = service.db.get("request", request_id)
-        service.db.put("request", request_id, {**row, "output_collected": True})
-        pool.release(Submit.model_validate(row["submit"]).session_key)
-        return {"status": "ok"}
 
     @app.get("/internal/buckets/{bucket_id}")
     async def bucket(bucket_id: str):

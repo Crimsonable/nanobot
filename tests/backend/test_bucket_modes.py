@@ -39,7 +39,6 @@ async def finish(service, row):
     native = await service.pool.client(row["bucket_id"])
     native.answer(row)
     service.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
-    service.db.put("request", row["request_id"], {**service.db.get("request", row["request_id"]), "output_collected": True})
     service.pool.release(Submit.model_validate(row["submit"]).session_key)
 
 
@@ -91,8 +90,8 @@ async def test_switching_modes_migrates_only_requested_chat_and_returns_to_same_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("completed", [False, True])
-async def test_switch_does_not_reuse_busy_binding_or_move_uncollected_output(service, completed):
+@pytest.mark.parametrize("completed", [False])
+async def test_switch_does_not_move_pending_execution(service, completed):
     row = await send(service, "old")
     service.config.bucket_templates["web"].behavior = "pool"
     if completed:

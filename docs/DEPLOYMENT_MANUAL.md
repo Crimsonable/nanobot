@@ -91,7 +91,7 @@ OpenCode、原生配置和插件使用仓库固定的同一版本。CU 等待 Op
 
 Gateway → CU → bucket 传递请求配置。插件按原生已投递输入选择模型，并在最终 HTTP 请求中应用该条请求的地址和凭证；同一会话的排队输入不会提前修改正在执行的模型。子代理继承父请求配置，标题、压缩及生成请求也使用其当前请求配置。不带覆盖的下一条输入恢复公共默认值。相同 `request_id` 的重试必须携带相同模型配置（包括 key），否则返回 409。
 
-为支持重试和重启，Gateway、CU 和目标 bucket 将模型配置加密保存在各自 `state_root/request-models/`，原生消息与业务记录只保存引用，不写入明文 key。此目录包含 `.key` 和加密文件，需要一并持久化和备份；丢失时请求失败，不回退到其他用户的配置。目录/文件在 Linux 下分别使用 0700/0600 权限；该加密不替代对运行时存储的访问控制。
+Gateway 仅在内存中转交模型配置；为支持执行恢复，CU 和目标 bucket 将模型配置加密保存在各自 `state_root/request-models/`，原生消息与业务记录只保存引用，不写入明文 key。此目录包含 `.key` 和加密文件，需要一并持久化和备份；丢失时请求失败，不回退到其他用户的配置。目录/文件在 Linux 下分别使用 0700/0600 权限；该加密不替代对运行时存储的访问控制。
 
 发布时同步更新 Gateway、CU 代码以及构建后的 `opencode_plugin`，并更新每个 frontend 的 `skills` 配置。原生版本保持 2.3.2；如果已有 bucket 曾移除 `OPENCODE_CONFIG_PROJECT_DISABLE`，需按[更新服务](#更新服务)中的命令更新 Deployment 模板并重建 Pod，以恢复该启动环境项。
 
@@ -136,14 +136,14 @@ curl -i -sS "$GATEWAY_URL/requests/$FRONTEND/$REQUEST_ID"
 | 必需的 asset-sync | 首次同步 Job 为 Complete、目标 frontend 获得资产、CronJob 为 SUSPEND=False |
 | 同步请求 | HTTP 200 且 status=completed；首次请求自动建桶，有模型回复 |
 | 会话 | 保持 user_id/chat_id，换 request_id 询问代号，应回答蓝鲸472；换 chat_id 开始新会话 |
-| 去重 / 冲突 | 原样重发返回已有结果；同 request_id 改 content 或同步/异步模式返回 409 |
-| 异步回调 | 配置 send_msg_url 后调用 `/inbound/<frontend>`；最终 completed 且 delivery_state=sent，并检查回调方日志 |
+| 请求转发 | Gateway 每次调用均入内存队列；执行编号冲突由 CU/执行端拒绝，业务去重由前端负责 |
+| 异步回调 | 配置 send_msg_url 后调用 `/inbound/<frontend>`；检查回调方收到回复，无 Gateway 投递状态库 |
 | 取消 | 先提交耗时请求，再 POST `/requests/<frontend>/<request_id>/cancel`，查询终态 cancelled |
 | 出站附件 | 让模型生成文件并调用 publish_attachment；attachments.url 可下载且内容正确 |
 | 入站附件 | 使用可访问 URL 构造 attachments，再让模型读取；桶需能访问该地址 |
 | pool 隔离 | 使用真实 shell 验证用户目录权限、bwrap 与命令取消 |
 
-完整请求示例见 [Web API](WEB_FRONTEND_SYNC_API.md)。同步不发回调，delivery_state=pending 正常；异步 unknown 表示投递结果不确定，不应盲目重发。超时后按原 request_id 查询，HTTP 200 也需检查业务 status。
+完整请求示例见 [Web API](WEB_FRONTEND_SYNC_API.md)。同步不发回调；异步回调仅在当前进程发送一次，不持久化、不恢复。Gateway 重启丢失内存队列；已提交执行的状态仍由 CU 管理。
 
 开发回归在独立环境运行：`python -m pytest tests -q`、`npm test --prefix opencode_plugin`。Linux 可追加 `OPENCODE_TEST_BINARY="$PWD/vendor/opencode" python -m pytest tests -q`；真实渠道、模型和 MinIO 另做现场验收。
 

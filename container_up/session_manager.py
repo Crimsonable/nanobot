@@ -91,7 +91,7 @@ class SessionManager:
             if movement["step"] == "export":
                 tree = await source.tree(session_id)
                 check_owner(tree[0], submit.identity, submit.chat_id)
-                pending = any(not r.get("output_collected") and Submit.model_validate(r["submit"]).session_key == submit.session_key
+                pending = any(not r.get("result") and Submit.model_validate(r["submit"]).session_key == submit.session_key
                               for r in self.db.records("request"))
                 if pending or not await source.idle(tree):
                     self.db.delete("migration", submit.session_key)

@@ -416,7 +416,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             assert not (workspace / "survived").exists()
             assert not service.db.records("opencode_event")
             async with asyncio.timeout(10):
-                while not service.db.get("request", "delegate-again").get("output_collected"):
+                while not service.db.get("request", "delegate-again").get("result"):
                     await asyncio.sleep(0.1)
             original = [await native.export_session(info["id"]) for info in await native.tree(sid)]
             second = config.model_copy(deep=True)

@@ -102,6 +102,8 @@ class GatewaySettings(StrictModel):
     port: int = Field(default=8000, ge=1, le=65535)
     state_root: Path = Path("/data/gateway")
     control_url: str = "http://127.0.0.1:8001"
+    queue_capacity: int = Field(default=128, ge=1)
+    queue_workers: int = Field(default=4, ge=1)
 
     @model_validator(mode="after")
     def transport_urls(self):

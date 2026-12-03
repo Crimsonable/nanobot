@@ -67,7 +67,7 @@ async def workspace(tmp_path):
         yield env
     await app.state.service.workspace_jobs.close()
     await remote.close()
-    await app.state.service.native.close()
+    await app.state.service.backend.close()
     app.state.service.db.close()
     cu.state.service.db.close()
 

@@ -1,7 +1,8 @@
+import asyncio
 import json
 import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -69,18 +70,16 @@ async def test_gateway_control_native_roundtrip_retry_and_default(tmp_path):
     remote.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=cu), base_url="http://control")
     gw = gateway_app(config, GatewaySettings(state_root=tmp_path / "gateway"),
         SimpleNamespace(deliver=AsyncMock(), parsers={}), remote)
-    gw.state.service.native.watch = Mock()
+    gw.state.service.deliver = AsyncMock()
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gw), base_url="http://gateway") as http:
             body = {"request_id": "override", "user_id": "alice", "content": "hello", "model_config": MODEL}
             original_submit = remote.submit
             remote.submit = AsyncMock(side_effect=httpx.ConnectError("offline"))
             response = await http.post("/inbound/web", json=body)
-            assert response.status_code == 200, response.text
-            row = gw.state.service.db.get("request", "override")
-            assert not row["bucket_id"]
-            # Reconstruct storage as a restarted service does; no credential in the journal.
-            gw.state.service.request_models = RequestModelStore(tmp_path / "gateway")
+            assert response.status_code == 503, response.text
+            assert not gw.state.service.db.records("request")
+            assert not (tmp_path / "gateway/request-models").exists()
             remote.submit = original_submit
             response = await http.post("/inbound/web", json=body)
             assert response.status_code == 200, response.text
@@ -108,6 +107,8 @@ async def test_gateway_control_native_roundtrip_retry_and_default(tmp_path):
             assert "model_config_ref" not in native.inputs[default_row["native"]["message_id"]]
             assert default_row["native"]["session_id"] == record["native"]["session_id"]
     finally:
+        await gw.state.service.intake.close()
+        await asyncio.gather(*gw.state.service.tasks, return_exceptions=True)
         await remote.close()
         for native in manager.natives.values():
             await native.close()
