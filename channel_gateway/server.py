@@ -155,9 +155,14 @@ class GatewayService:
 
     async def dispatch_channel(self, frontend_id: str, payload: dict) -> None:
         event = payload.get("event") or {}
-        await self.submit(frontend_id, Inbound(user_id=event["user_id"],
-            chat_id=event.get("chat_id"), content=event.get("content") or "",
-            attachments=event.get("attachments") or [], metadata=event.get("metadata") or {}))
+        try:
+            await self.submit(frontend_id, Inbound(user_id=event["user_id"],
+                chat_id=event.get("chat_id"), content=event.get("content") or "",
+                attachments=event.get("attachments") or [], metadata=event.get("metadata") or {}))
+        except Exception:
+            log.exception("subscribe dispatch failed frontend_id=%s chat_id=%s",
+                          frontend_id, event.get("chat_id"))
+            raise
 
     async def close(self):
         await self.intake.close()

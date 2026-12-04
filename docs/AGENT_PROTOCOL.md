@@ -45,6 +45,8 @@ SSE `event: adapter.event` 的 data 直接为该对象，传输 `id` 为 Adapter
 
 每个请求、message、part、tool 的身份在重放中稳定。去重、投影 checkpoint、事件序号在同一事务提交。重复传输不重复追加 delta。断线丢失的原生 token delta 不伪造；通过完整 part 更新补齐。最后的 result 是快照，不能追加为另一段正文。
 
+已发事件日志是输出快照与重放的共同来源。请求查询只读已提交记录，不访问驱动补取展示字段，也不产生事件。Driver 的 Observation 只提供 checkpoint、标准 events 和执行 result，不单独提供标题。会话资源变化（包括恢复时取得的完整会话信息）统一作为标准事件输出；`adapter.session` 是主会话事件的兼容通知，查询响应的 `session_title` 从该事件读取，不另存标题缓存或增加标题等待逻辑。
+
 ## 会话迁移
 
 快照包含 format/version/session_id/owner/digest/payload。payload 是驱动私有数据，CU 只持久化和转交。CU 锁住业务会话并保留源/目标桶，先导出、导入验证，再验证并删除源。失败保持迁移步骤以便重试。不同格式返回 409，不进行有损隐式转换。

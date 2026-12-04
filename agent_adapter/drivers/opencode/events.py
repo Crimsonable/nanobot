@@ -6,6 +6,27 @@ frames. Events without a V1 equivalent are not published.
 from copy import deepcopy
 from hashlib import sha256
 
+SESSION_EVENTS = {"session.created", "session.renamed", "session.metadata.updated", "session.moved",
+                  "session.archived", "session.unarchived", "session.permissions", "session.deleted"}
+
+
+def session_info(info: dict) -> dict:
+    """Project the entire native session resource into the public V1 shape."""
+    stamp = info.get("time", {})
+    value = {"id": info["id"], "directory": info["location"]["directory"],
+             "projectID": info.get("projectID", "global"), "slug": info.get("slug", info["id"]),
+             "version": info.get("version", "2.3.2"),
+             "time": {k: stamp.get(k, 0) for k in ("created", "updated")}}
+    for key in ("parentID", "title", "metadata", "agent", "model", "cost", "tokens"):
+        if key in info:
+            value[key] = deepcopy(info[key])
+    if "archived" in stamp:
+        value["time"]["archived"] = stamp["archived"]
+    if "permissions" in info:
+        value["permission"] = [{"permission": r["action"], "pattern": r["resource"],
+                                "action": r["effect"]} for r in info["permissions"]]
+    return value
+
 
 def part_id(value: str) -> str:
     return "prt_" + sha256(value.encode()).hexdigest()[:32]

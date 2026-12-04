@@ -18,7 +18,7 @@ from agent_backend.models import StrictModel, Submit, digest
 from agent_backend.protocol import AgentEvent, ProtocolError, Resources, SessionArchive, SessionInfo
 from agent_adapter.drivers.base import Observation
 from agent_adapter.drivers.opencode.client import OpenCode
-from agent_adapter.drivers.opencode.events import part_id, translate
+from agent_adapter.drivers.opencode.events import SESSION_EVENTS, part_id, session_info, translate
 from agent_adapter.drivers.opencode.history import verify_history
 from agent_adapter.drivers.opencode.logger import SessionLogger
 from agent_adapter.drivers.opencode.reply import accumulate, result_for, snapshot_events
@@ -214,7 +214,7 @@ class OpenCodeDriver:
         state = copy.deepcopy(checkpoint)
         native = state["native"]
         tree = await self.native.tree(native["session_id"])
-        output = Observation(checkpoint=state, title=tree[0].get("title"))
+        output = Observation(checkpoint=state)
         history = await messages(self.native.http, native["session_id"], message_id=native["message_id"])
         if not history:
             return output
@@ -225,12 +225,22 @@ class OpenCodeDriver:
         start = next((m["time"]["created"] for m in history if m["type"] == "assistant"), history[0]["time"]["created"])
         sessions = [info["id"] for info in tree]
         settled = has_next or (history[-1]["type"] == "idle" and await self.native.idle(tree))
+        if settled:
+            # Jobs can change session resources while idle() is being checked.
+            # Reconcile the complete resources at the execution boundary.
+            tree = await self.native.tree(native["session_id"])
+            sessions = [info["id"] for info in tree]
         outcome = history[-1] if history[-1]["type"] == "idle" else None
         if has_next and not outcome:
             last = next((m for m in reversed(history) if m["type"] == "assistant"), {})
             error = last.get("error")
             outcome = {"outcome": "failed" if error else "succeeded", "error": error}
         seen = set(state.get("seen", []))
+        for info in tree:
+            projection = state.setdefault("projections", {}).setdefault(info["id"], {})
+            # Creation commonly predates this request (or the live connection).
+            # Seed all session fields so later lifecycle events remain valid.
+            projection.setdefault("session", session_info(info))
 
         def ingest(sid, event):
             if event["id"] in seen:
@@ -247,13 +257,15 @@ class OpenCodeDriver:
         for event in list(self.events):
             data = event.get("data", {})
             sid = data.get("sessionID")
-            if sid not in sessions or not start <= event.get("created", 0) < end:
+            session_event = event["type"] in SESSION_EVENTS
+            lower = history[0]["time"]["created"] if session_event else start
+            if sid not in sessions or not lower <= event.get("created", 0) < end:
                 continue
             if sid == native["session_id"] and data.get("assistantMessageID") and data["assistantMessageID"] not in assistants:
                 continue
             if sid == native["session_id"] and data.get("inboxID") and data["inboxID"] != native["message_id"]:
                 continue
-            if event["created"] <= state.get("snapshot_through", {}).get(sid, -1):
+            if not session_event and event["created"] <= state.get("snapshot_through", {}).get(sid, -1):
                 continue
             projection = state.get("projections", {}).get(sid, {})
             if event["type"] in {"session.text.delta", "session.reasoning.delta"}:
@@ -274,6 +286,18 @@ class OpenCodeDriver:
             through = max((m["time"].get("completed", m["time"]["created"] if m["type"] == "idle" else -1)
                            for m in timeline), default=-1)
             state.setdefault("snapshot_through", {})[sid] = through
+        # The same recovery rule as full message parts: publish complete session
+        # resources as ordinary events. Queries only read the resulting log.
+        for info in tree:
+            value = session_info(info)
+            projected = state["projections"][info["id"]]["session"]
+            if projected["time"]["updated"] > value["time"]["updated"]:
+                value = copy.deepcopy(projected)
+            key = "snapshot_session_" + digest(value)
+            if key not in seen:
+                output.events.append(AgentEvent(id=key, type="session.updated", properties={"info": value}))
+                seen.add(key)
+            state["projections"][info["id"]]["session"] = value
         state["seen"] = sorted(seen)
         if has_next:
             reply["execution"] = "session.execution." + outcome["outcome"]

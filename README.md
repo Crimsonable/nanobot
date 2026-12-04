@@ -62,6 +62,8 @@ python -m container_up --config config/opencode/frontends.json
 
 ## 验证
 
+分层覆盖矩阵、按后端选择测试、覆盖率门槛和新 Agent 接入步骤见 [Adapter 测试体系](docs/ADAPTER_TESTING.md)。
+
 ```bash
 python -m pytest tests -q
 npm ci --prefix opencode_plugin

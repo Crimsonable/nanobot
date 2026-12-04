@@ -14,7 +14,6 @@ from agent_backend.request_model import RequestModelStore
 from agent_backend.workspaces import workspace_path
 
 log = logging.getLogger(__name__)
-TITLE_WAIT_SECONDS = 5
 
 
 class AdapterService:
@@ -27,6 +26,7 @@ class AdapterService:
         self.db.db.execute("""CREATE TABLE IF NOT EXISTS adapter_events (
             request_id TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL,
             PRIMARY KEY(request_id,seq))""")
+        self.db.db.execute("CREATE INDEX IF NOT EXISTS adapter_events_by_name ON adapter_events(request_id,name,seq)")
         # Preserve existing payloads and replay cursors when upgrading the public event name.
         self.db.db.execute("UPDATE adapter_events SET name='adapter.event' WHERE name='opencode.event'")
 
@@ -37,6 +37,12 @@ class AdapterService:
         self.db.db.execute("INSERT INTO adapter_events VALUES (?,?,?,?)",
             (rid, self.last_sequence(rid) + 1, name, json.dumps(data, ensure_ascii=False)))
 
+    def latest_event_data(self, rid, name):
+        event = self.db.db.execute(
+            "SELECT data FROM adapter_events WHERE request_id=? AND name=? ORDER BY seq DESC LIMIT 1",
+            (rid, name)).fetchone()
+        return json.loads(event[0]) if event else None
+
     def record(self, rid):
         row = self.db.get("request", rid)
         if row is None:
@@ -46,7 +52,8 @@ class AdapterService:
     def snapshot(self, rid):
         row = self.record(rid)
         return RequestSnapshot(request_id=rid, session_id=row["submit"]["session_id"], status=row["status"],
-            session_title=row.get("session_title"), result=row.get("result"),
+            session_title=(self.latest_event_data(rid, "adapter.session") or {}).get("session_title"),
+            result=row.get("result"),
             last_sequence=self.last_sequence(rid)).model_dump(mode="json")
 
     def events(self, rid, after):
@@ -128,15 +135,21 @@ class AdapterService:
     def save_observation(self, rid, observation):
         latest = self.record(rid)
         latest["checkpoint"] = observation.checkpoint
-        if observation.title and observation.title != latest.get("session_title"):
-            latest["session_title"] = observation.title
-            self.append(rid, "adapter.session", {"session_title": observation.title})
         for event in observation.events:
             key = digest([rid, event.id])
             if not self.db.seen("agent_event", key):
                 self.append(rid, "adapter.event", event.model_dump(mode="json"))
+                # Compatibility notification derived from the same published
+                # event. There is no separate title state or query-time writer.
+                if event.type in {"session.created", "session.updated"}:
+                    info = event.properties["info"]
+                    if info.get("id") == latest["submit"]["session_id"] and info.get("title"):
+                        data = {"session_title": info["title"]}
+                        if data != self.latest_event_data(rid, "adapter.session"):
+                            self.append(rid, "adapter.session", data)
                 self.db.accept("agent_event", key)
-        if observation.events:
+        if any(event.type not in {"session.created", "session.updated", "session.deleted"}
+               for event in observation.events):
             latest["status"] = "running"
         self.db.put("request", rid, latest)
         return latest
@@ -172,11 +185,6 @@ class AdapterService:
             with self.db.transaction():
                 latest = self.save_observation(rid, observation)
                 if observation.result:
-                    if observation.result.status == "completed" and not latest.get("session_title"):
-                        until = latest.setdefault("title_wait_until", min(time.time() + TITLE_WAIT_SECONDS, submit.deadline_at - 1))
-                        self.db.put("request", rid, latest)
-                        if time.time() < until:
-                            return False
                     self.finish(latest, observation.result)
                     return True
             return False
@@ -199,17 +207,6 @@ class AdapterService:
                 self.db.put("request", rid, {**row, "cancel_requested": True,
                     "cancel_expired": row.get("cancel_expired", expired)})
         await self.poll(rid)
-        return self.snapshot(rid)
-
-    async def refresh_title(self, rid):
-        row = self.record(rid)
-        if not row.get("session_title"):
-            try:
-                info = await self.session(row["submit"]["session_id"])
-                if info.title:
-                    self.db.put("request", rid, {**self.record(rid), "session_title": info.title})
-            except Exception:
-                log.debug("late title unavailable request_id=%s", rid)
         return self.snapshot(rid)
 
     async def status(self):

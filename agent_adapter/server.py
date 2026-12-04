@@ -125,7 +125,7 @@ def create_app(config, token, *, driver=None):
 
     @app.get("/v1/requests/{rid}")
     async def query(rid: str):
-        return await service.refresh_title(rid)
+        return service.snapshot(rid)
 
     @app.post("/v1/requests/{rid}/cancel")
     async def cancel(rid: str, body: CancelRequest):

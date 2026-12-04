@@ -111,7 +111,9 @@ async def test_cancel_preserves_partial_output_and_terminal_is_immutable(tmp_pat
     try:
         value = await request(adapter)
         adapter.native.answer({"submit": value, "request_id": "r"}, text="partial", title=None)
-        await adapter.events("r")  # Waiting for the title; output is already durable.
+        adapter.native.jobs = [{"id": "background"}]
+        await adapter.events("r")  # Native work remains; output is already durable.
+        adapter.native.jobs = []
         cancelled = await adapter.cancel("r")
         assert cancelled["result"]["status"] == "cancelled"
         assert cancelled["result"]["content"] == "partial" and cancelled["result"]["partial"]

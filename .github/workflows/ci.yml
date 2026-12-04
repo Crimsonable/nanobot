@@ -1,5 +1,13 @@
-name: OpenCode backend tests
-on: [push, pull_request]
+name: Agent adapter tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_live:
+        description: Run the pinned OpenCode process and local model integration tests
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -15,9 +23,33 @@ jobs:
           node-version: '22'
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: python -m pip install -e '.[test]'
-      - run: ruff check agent_backend channel_gateway container_up --select F
+      - run: ruff check agent_backend agent_adapter channel_gateway container_up tests --select F
       - run: npm ci --prefix opencode_plugin
       - run: npm run build --prefix opencode_plugin
       - run: npm run typecheck --prefix opencode_plugin
-      - run: python -m pytest tests -q
+      - run: python -m pytest tests -m 'not live' -q --cov --cov-branch --cov-report=xml --cov-report=html --junitxml=test-results.xml
+      - name: Enforce adapter boundary coverage
+        run: python -m coverage report --include='agent_adapter/service.py,agent_adapter/server.py,agent_backend/protocol.py,agent_backend/adapter_client.py' --fail-under=90
       - run: npm test --prefix opencode_plugin
+      - name: Fetch verified live engine
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live }}
+        run: |
+          mkdir -p /tmp/adapter-engine
+          curl --fail --location --retry 3 -o /tmp/adapter-engine/opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v2.3.2/opencode-linux-x64.tar.gz
+          echo '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0  /tmp/adapter-engine/opencode.tar.gz' | sha256sum -c -
+          tar xzf /tmp/adapter-engine/opencode.tar.gz -C /tmp/adapter-engine
+          chmod +x /tmp/adapter-engine/opencode
+      - name: Live process contracts
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live }}
+        env:
+          OPENCODE_TEST_BINARY: /tmp/adapter-engine/opencode
+        run: python -m pytest tests -m live -q -rs --junitxml=live-results.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adapter-test-reports
+          path: |
+            test-results.xml
+            live-results.xml
+            coverage.xml
+            htmlcov/

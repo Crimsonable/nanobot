@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.9", "Pillow>=11", "Jinja2>=3.1", "python-docx>=1.1"]
+test = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=6", "jsonschema>=4.23", "ruff>=0.9", "Pillow>=11", "Jinja2>=3.1", "python-docx>=1.1"]
 
 [project.scripts]
 channel-gateway = "channel_gateway.__main__:main"
@@ -47,6 +47,16 @@ ignore = ["E501"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "architecture: dependency boundaries, deployment and packaging",
+    "protocol: public wire models and frozen schemas",
+    "conformance: reusable backend driver acceptance contract",
+    "recovery: durable execution, retries and crash recovery",
+    "business: gateway, control, routing and workspace workflows",
+    "driver: engine-specific lifecycle, projection and resource translation",
+    "live: requires a real pinned Linux agent executable",
+]
 
 [tool.coverage.run]
 source = ["agent_backend", "agent_adapter", "channel_gateway", "container_up"]

@@ -10,7 +10,6 @@ from agent_backend.protocol import AgentEvent, Resources, SessionArchive, Sessio
 class Observation:
     checkpoint: dict
     events: list[AgentEvent] = field(default_factory=list)
-    title: str | None = None
     result: Result | None = None
 
 

@@ -37,25 +37,26 @@ async def test_native_session_creation_leaves_title_to_opencode():
 
 
 @pytest.mark.asyncio
-async def test_delayed_title_is_read_from_execution(system):
+async def test_session_events_are_collected_until_native_work_finishes(system):
     gw = system[0].state.service
     row = await accept(system)
+    system[2].jobs = [{"id": "background"}]
     assert await answer(system, row, title=None) is None
     sid = system[1].db.get("request", "r")["submit"]["session_id"]
     system[2].sessions[sid]["title"] = "Delayed title"
+    system[2].jobs = []
     response = await gw.wait(row)
     assert response["content"] == "done" and response["session_title"] == "Delayed title"
 
 
 @pytest.mark.asyncio
-async def test_title_timeout_keeps_reply_and_query_reads_late_title(system, monkeypatch):
-    monkeypatch.setattr('agent_adapter.service.TITLE_WAIT_SECONDS', 0)
+async def test_query_reads_published_events_without_fetching_late_native_state(system):
     row = await accept(system)
     assert (await answer(system, row, title=None)).content == "done"
     sid = system[1].db.get("request", "r")["submit"]["session_id"]
     system[2].sessions[sid]["title"] = "Late title"
     response = await system[0].state.service.query("web", "r")
-    assert response["session_title"] == "Late title"
+    assert response["session_title"] is None
 
 
 @pytest.mark.asyncio

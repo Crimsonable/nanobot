@@ -31,4 +31,4 @@ CU 调度桶 Pod。Pod 入口运行 `python -m agent_adapter`，Adapter 启动�
 
 所有 Driver 输出相同 `opencode-v1` 事件 profile；不能将另一 Agent 的私有对象直接传给 Gateway。具体字段及 JSON Schema 见 [协议](AGENT_PROTOCOL.md)。请求历史恢复由 `archive_formats` 声明支持的格式；跨引擎快照不兼容时明确拒绝，不能丢弃历史后继续。permission/question 目前仅保留既有事件输出，当前业务接口没有交互回复能力，本版不新增该能力。
 
-本次不建设第 5 项跨驱动一致性测试体系；维护现有业务回归和 Adapter 实现的必要验证。
+新增 Driver 后，按 [Adapter 测试体系](ADAPTER_TESTING.md) 注册测试 Harness，运行共享一致性、架构、业务及故障恢复测试，再补齐该后端的真实进程验证。
