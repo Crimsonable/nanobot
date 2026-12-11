@@ -2,7 +2,6 @@ import asyncio
 from support import message_id
 import json
 import os
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -13,6 +12,7 @@ from support import configure_pool
 from agent_backend.config import BucketSettings, ControlConfig, GatewaySettings
 from agent_backend.ingress import Inbound
 from agent_backend.request_model import RequestModel, RequestModelStore
+from channel_gateway.channel_service import ChannelService
 from channel_gateway.server import ControlClient, create_app as gateway_app
 from container_up.server import create_app as control_app
 
@@ -70,7 +70,7 @@ async def test_gateway_control_native_roundtrip_retry_and_default(tmp_path):
     await remote.http.aclose()
     remote.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=cu), base_url="http://control")
     gw = gateway_app(config, GatewaySettings(state_root=tmp_path / "gateway"),
-        SimpleNamespace(deliver=AsyncMock(), parsers={}), remote)
+        ChannelService(config), remote)
     gw.state.service.deliver = AsyncMock()
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gw), base_url="http://gateway") as http:

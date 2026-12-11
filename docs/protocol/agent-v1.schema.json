@@ -74,6 +74,11 @@
           "title": "Storage",
           "type": "string"
         },
+        "delivered": {
+          "default": false,
+          "title": "Delivered",
+          "type": "boolean"
+        },
         "object_key": {
           "default": "",
           "title": "Object Key",
@@ -625,8 +630,21 @@
           "type": "object"
         },
         "deadline_at": {
-          "title": "Deadline At",
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline At"
+        },
+        "notify_control": {
+          "default": false,
+          "title": "Notify Control",
+          "type": "boolean"
         },
         "session_id": {
           "anyOf": [
@@ -663,8 +681,7 @@
         "request_id",
         "chat_id",
         "identity",
-        "content",
-        "deadline_at"
+        "content"
       ],
       "title": "Submit",
       "type": "object"

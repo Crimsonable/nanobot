@@ -34,6 +34,11 @@ def session_key(identity: Identity, chat_id: str) -> str:
     return digest([identity.identity_id, chat_id])
 
 
+def request_session_key(row: dict) -> str:
+    submit = row["submit"]
+    return session_key(Identity.model_validate(submit["identity"]), submit["chat_id"])
+
+
 class Attachment(StrictModel):
     attachment_id: str = Field(default_factory=lambda: uid("att_"))
     url: str = ""
@@ -44,6 +49,7 @@ class Attachment(StrictModel):
     size: int = Field(default=0, ge=0)
     sha256: str = ""
     storage: str = ""
+    delivered: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     object_key: str = ""
     frontend_id: str = Field(default="", exclude_if=lambda value: not value)
     media_id: str = Field(default="", exclude_if=lambda value: not value)
@@ -66,14 +72,20 @@ class Submit(StrictModel):
     content: str = Field(max_length=200_000)
     attachments: list[Attachment] = Field(default_factory=list, max_length=32)
     metadata: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
-    deadline_at: float
+    deadline_at: float | None = None
+    notify_control: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     session_id: str | None = None
     model_config_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$",
                                         exclude_if=lambda value: value is None)
     stream: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+
     @property
     def session_key(self) -> str:
         return session_key(self.identity, self.chat_id)
+
+    @property
+    def session_owner(self) -> dict[str, str]:
+        return {**self.identity.model_dump(), "identity_id": self.identity.identity_id, "chat_id": self.chat_id}
 
 
 class Usage(StrictModel):
@@ -84,17 +96,21 @@ class Usage(StrictModel):
     cache_write_tokens: int = Field(default=0, ge=0)
 
 
+BUCKET_INTERRUPTED = "BUCKET_MISSING_EXECUTION_INTERRUPTED"
+TerminalStatus = Literal["completed", "failed", "cancelled"]
+
+
 class ExecutionStatus(StrictModel):
-    """Gateway output acknowledgement or control-side cancellation, without reply content."""
+    """Terminal acknowledgement stored by CU for recovery and capacity release."""
 
     request_id: str
-    status: Literal["completed", "failed", "cancelled"]
+    status: TerminalStatus
     error: str | None = None
 
 
 class Result(StrictModel):
     request_id: str
-    status: Literal["completed", "failed", "cancelled"]
+    status: TerminalStatus
     content: str = ""
     attachments: list[Attachment] = Field(default_factory=list)
     error: str | None = None

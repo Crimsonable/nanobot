@@ -3,7 +3,7 @@ import time
 import pytest
 from pydantic import ValidationError
 
-from agent_backend.config import BucketSettings, ControlConfig, FrontendSettings
+from agent_backend.config import BucketSettings, ControlConfig, Frontend, FrontendSettings
 from agent_backend.ingress import Inbound
 from agent_backend.models import Submit
 from container_up.server import create_app
@@ -46,8 +46,8 @@ def test_submit_rejects_removed_session_fields(field, value):
         (
             FrontendSettings,
             {
-                "frontend_id": "feishu",
-                "provider": "feishu",
+                "frontend_id": "qxt",
+                "provider": "qxt",
                 "bucket": {},
                 "channel": {"APP_ID": "legacy"},
             },
@@ -57,6 +57,13 @@ def test_submit_rejects_removed_session_fields(field, value):
 def test_configuration_rejects_deleted_fields(schema, values):
     with pytest.raises(ValidationError):
         schema.model_validate(values)
+
+
+@pytest.mark.parametrize("schema,fields", [(Frontend, {}), (FrontendSettings, {"frontend_id": "old", "bucket": {}})])
+def test_retired_channel_is_rejected_at_configuration_load(schema, fields):
+    with pytest.raises(ValidationError) as exc:
+        schema.model_validate({**fields, "provider": "feishu"})
+    assert exc.value.errors()[0]["loc"] == ("provider",)
 
 
 def test_chat_id_defaults_when_absent_or_blank():

@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 from pydantic import Field, model_validator
 
-from agent_backend.models import Result, StrictModel, Submit, digest
+from agent_backend.models import ExecutionStatus, Result, StrictModel, Submit, digest
 from agent_backend.request_model import RequestModel
 from agent_backend.event_profile import EVENT_PROPERTIES
 
@@ -79,6 +79,12 @@ class RequestSnapshot(StrictModel):
     result: Result | None = None
     last_sequence: int = 0
 
+    @property
+    def execution_status(self) -> ExecutionStatus | None:
+        if self.result is None:
+            return None
+        return ExecutionStatus.model_validate(self.result, from_attributes=True)
+
 
 class SessionArchive(StrictModel):
     format: str
@@ -123,3 +129,8 @@ class Resources(StrictModel):
 
 class CancelRequest(StrictModel):
     expired: bool = False
+
+    def outcome(self, request_id: str) -> ExecutionStatus:
+        if self.expired:
+            return ExecutionStatus(request_id=request_id, status="failed", error="REQUEST_TIMEOUT")
+        return ExecutionStatus(request_id=request_id, status="cancelled")

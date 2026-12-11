@@ -120,15 +120,3 @@ class RequestModelStore:
             return RequestModel.model_validate_json(value)
         except Exception:
             raise ValueError("request model configuration is missing or unreadable") from None
-
-
-def protect_model_validation(app):
-    from fastapi.exceptions import RequestValidationError
-    from fastapi.responses import JSONResponse
-
-    @app.exception_handler(RequestValidationError)
-    async def invalid(request, exc):
-        # Validation's input/context may contain the entire credential-bearing object.
-        errors = [{key: value for key, value in error.items() if key not in {"input", "ctx"}}
-                  for error in exc.errors()]
-        return JSONResponse({"detail": errors}, status_code=422)

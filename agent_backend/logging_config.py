@@ -1,9 +1,21 @@
 """Shared access logging for CU and bucket runtime."""
 
+import json
 import logging
+import time
 from copy import deepcopy
 
 from uvicorn.config import LOGGING_CONFIG
+
+
+_timing_log = logging.getLogger("request_timing")
+
+
+def request_stage(request_id: str, stage: str, **fields) -> None:
+    if _timing_log.isEnabledFor(logging.INFO):
+        _timing_log.info("request_timing %s", json.dumps({
+            "at_ms": time.time_ns() // 1_000_000, "request_id": request_id, "stage": stage, **fields,
+        }, ensure_ascii=True, separators=(",", ":")))
 
 
 class HealthAccessFilter(logging.Filter):

@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from agent_backend.config import FrontendConfig, StorageConfig, load_frontends
-from channel_gateway.artifact_service import ArtifactService
+from channel_gateway.web_im_tool import WebIMParser
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "config/opencode/frontends.json"
 
@@ -73,7 +73,7 @@ def test_shared_frontend_preserves_callback_and_storage(tmp_path, monkeypatch):
         return object()
 
     monkeypatch.setattr("boto3.client", client)
-    ArtifactService(cu, None, None).client(frontend.attachment_storage)
+    WebIMParser.storage_client(frontend.attachment_storage)
     assert captured["aws_access_key_id"] == config.attachment_storage.access_key.get_secret_value()
     assert (
         captured["aws_secret_access_key"] == config.attachment_storage.secret_key.get_secret_value()

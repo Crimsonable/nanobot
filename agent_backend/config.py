@@ -150,6 +150,7 @@ class BucketMount(StrictModel):
 class BucketSettings(StrictModel):
     behavior: Literal["pool", "individual"] = "pool"
     gateway_url: str = "http://channel-gateway:8000"
+    control_url: str = "http://container-up:8000"
     state_root: Path = Path("/data/runtime")
     workspace_root: Path = Path("/mnt/env/workspaces")
     common_root: Path = Path("/mnt/common")
@@ -160,11 +161,11 @@ class BucketSettings(StrictModel):
     limits: AttachmentLimits = Field(default_factory=AttachmentLimits)
     mounts: list[BucketMount] = Field(default_factory=list)
 
-    @field_validator("gateway_url")
+    @field_validator("gateway_url", "control_url")
     @classmethod
-    def gateway_http(cls, value: str) -> str:
+    def service_http(cls, value: str) -> str:
         if urlparse(value).scheme not in {"http", "https"}:
-            raise ValueError("gateway_url must be http(s)")
+            raise ValueError("service URL must be http(s)")
         return value
 
 
@@ -221,11 +222,24 @@ class BucketConfig(BucketSettings):
         return self
 
 
+ChannelProvider = Literal["web", "qxt"]
+
+
 class Frontend(StrictModel):
-    provider: Literal["web", "qxt", "feishu"]
+    # Legacy fields remain readable during configuration migration.
+    provider: ChannelProvider = "web"
     channel_config: dict = Field(default_factory=dict, repr=False)
+    channels: dict[ChannelProvider, dict] = Field(default_factory=dict, repr=False)
     attachment_url_prefix: str = ""
     attachment_storage: StorageConfig | None = Field(default=None, repr=False)
+
+    def channel_bindings(self) -> dict[str, dict]:
+        if self.channels:
+            return self.channels
+        bindings = {"web": self.channel_config if self.provider == "web" else {}}
+        if self.provider == "qxt":
+            bindings["qxt"] = self.channel_config
+        return bindings
 
 
 class BucketPoolConfig(StrictModel):
@@ -297,22 +311,28 @@ class FrontendSettings(StrictModel):
     """Routing and runtime settings belonging to one frontend registry entry."""
 
     frontend_id: str = Field(min_length=1)
-    provider: Literal["web", "qxt", "feishu"]
+    provider: ChannelProvider = "web"
     send_msg_url: str = ""
     asset_sync: StrictBool = False
     attachment_storage: StorageConfig | None = None
     instance_idle_ttl_seconds: int = Field(default=3600, ge=0)
     attachment_url_prefix: str = ""
     channel: dict = Field(default_factory=dict, repr=False)
+    channels: dict[ChannelProvider, dict] = Field(default_factory=dict, repr=False)
     bucket: DeploymentBucketSettings
 
     @model_validator(mode="after")
     def validate_frontend(self) -> FrontendSettings:
         frontend_segment(self.frontend_id)
-        allowed = {"web": set(), "feishu": {"app_id", "app_secret"},
-                   "qxt": {"app_id", "app_secret", "corp_id", "callback_token", "access_url"}}
-        if unknown := set(self.channel) - allowed[self.provider]:
+        allowed = {"app_id", "app_secret", "corp_id", "callback_token", "access_url"} if self.provider == "qxt" else set()
+        if unknown := set(self.channel) - allowed:
             raise ValueError("unsupported channel configuration: " + ", ".join(sorted(unknown)))
+        for provider, settings in self.channels.items():
+            allowed = {"send_msg_url"}
+            if provider == "qxt":
+                allowed |= {"app_id", "app_secret", "corp_id", "callback_token", "access_url"}
+            if unknown := set(settings) - allowed:
+                raise ValueError("unsupported channel configuration: " + ", ".join(sorted(unknown)))
         return self
 
 
@@ -335,6 +355,7 @@ class FrontendConfig(FrontendSettings):
         channel = {**self.channel, "send_msg_url": self.send_msg_url}
         frontend = Frontend(provider=self.provider,
                             channel_config=channel,
+                            channels=self.channels,
                             attachment_storage=self.gateway_storage(),
                             attachment_url_prefix=self.attachment_url_prefix)
         return ControlConfig(**self.control.model_dump(), frontends={self.frontend_id: frontend},

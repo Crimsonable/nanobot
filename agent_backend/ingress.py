@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import mimetypes
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from pydantic import ConfigDict, Field, StrictBool, field_validator
 
 from agent_backend.models import Attachment, StrictModel
 from agent_backend.request_model import RequestModel
+
+
+class GatewayContext(StrictModel):
+    """Opaque delivery context persisted by CU, never forwarded to the Agent."""
+    channel: Literal["web", "qxt"]
+    mode: Literal["json", "sse", "callback"]
+    reply_target: dict[str, str] = Field(default_factory=dict)
 
 
 class Inbound(StrictModel):
@@ -24,7 +31,9 @@ class Inbound(StrictModel):
     content: str = Field(max_length=200_000)
     attachments: list[str | dict[str, Any]] = Field(default_factory=list, max_length=32)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    gateway_context: GatewayContext | None = Field(default=None, exclude_if=lambda value: value is None)
     request_id: str | None = None
+    project_path: str | None = Field(default=None, max_length=4096, exclude_if=lambda value: value is None)
     model_override: RequestModel | None = Field(default=None, alias="model_config", repr=False,
                                                exclude_if=lambda value: value is None)
     # Omit false on the internal wire to preserve pre-stream request fingerprints.
