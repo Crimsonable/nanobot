@@ -11,36 +11,19 @@ from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
-
 from Crypto.Cipher import AES
 from loguru import logger
 
-from channel_gateway.http_state import SEND_MSG_TIMEOUT, get_dispatch_session
+from agent_backend.ingress import Inbound
+from channel_gateway.attachments import qxt_media_id
+from channel_gateway.channel_parser import ChannelOutput, ChannelParser, ParsedInbound
+from channel_gateway.http_state import SEND_MSG_TIMEOUT, check_response_status, get_dispatch_session
 
 _AES_BLOCK_SIZE = 16
+_MESSAGE_EVENTS = {"p2p_chat_receive_msg", "group_chat_at_bot"}
 
 
-def build_im_receive_event(
-    *,
-    chat_id: str,
-    user_id: str,
-    content: str,
-    attachments: list[Any] | None = None,
-    metadata: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    return {
-        "event_type": "im_message_receive",
-        "event": {
-            "chat_id": chat_id,
-            "user_id": user_id,
-            "content": content,
-            "attachments": list(attachments or []),
-            "metadata": dict(metadata or {}),
-        },
-    }
-
-
-class QxtIMParser:
+class QxtIMParser(ChannelParser):
     provider = "qxt"
 
     def __init__(self, *, frontend_id: str, frontend_config: dict[str, Any]) -> None:
@@ -69,6 +52,44 @@ class QxtIMParser:
 
     def supports_subscribe(self) -> bool:
         return True
+
+    async def parse_inbound(self, payload):
+        from types import SimpleNamespace
+        acknowledgement, message = self.process_subscribe_form(SimpleNamespace(**payload))
+        if message is None:
+            return ParsedInbound(None, acknowledgement=acknowledgement)
+        event = message["event"]
+        inbound = Inbound.model_validate(event)
+        return ParsedInbound(inbound, inbound.metadata["reply_target"], acknowledgement)
+
+    async def parse_outbound(self, output: ChannelOutput):
+        if output.mode != "callback":
+            raise ValueError("QXT supports final callback delivery only")
+        payload = output.message()
+        # New attachments were already delivered by publish_attachment. Historical
+        # media receipts remain readable, but are never sent a second time here.
+        payload["attachments"] = []
+        if str(payload["content"]).strip():
+            return await self.post_message(payload=payload)
+
+    async def publish_attachment(self, *, row, attachment, data, storage=None):
+        target = row["gateway_context"]["reply_target"]
+        recipient = self.recipient(target)
+        receipt = await self.upload_outbound_attachment(data=data, filename=attachment.filename,
+            content_type=attachment.content_type, sha256=attachment.sha256)
+        token = await self.get_access_token()
+        await self._send_message(send_meta=recipient, access_token=token,
+            message_type="file", message={"media_id": receipt["media_id"]})
+        return {"delivered": True}
+
+    @staticmethod
+    def recipient(target):
+        if target.get("type") != "qxt":
+            raise ValueError("qxt reply_target is required")
+        recipient = {key: target[key] for key in ("to_group_id", "to_single_uid") if target.get(key)}
+        if len(recipient) != 1:
+            raise ValueError("qxt requires exactly one recipient")
+        return recipient
 
     @staticmethod
     def _sha1(text: str) -> str:
@@ -175,14 +196,7 @@ class QxtIMParser:
             params={"corpid": self.corpid, "appid": self.appid},
         ) as response:
             response_text = await response.text()
-            if response.status >= 500:
-                raise RuntimeError(
-                    f"access_token failed with {response.status}: {response_text}"
-                )
-            if response.status >= 400:
-                raise RuntimeError(
-                    f"access_token rejected with {response.status}: {response_text}"
-                )
+            check_response_status("access_token", response.status, response_text)
             payload = json.loads(response_text or "{}")
             access_token = payload.get("access_token")
             if not access_token:
@@ -218,7 +232,7 @@ class QxtIMParser:
                 "received qxt URL verification request frontend_id={}", self.frontend_id
             )
             return self.encrypt(text="success"), None
-        if event_type not in ["p2p_chat_receive_msg", "group_chat_at_bot"]:
+        if event_type not in _MESSAGE_EVENTS:
             logger.info("ignore qxt subscribe event_type={}", event_type)
             return self.encrypt(text="success"), None
 
@@ -226,7 +240,7 @@ class QxtIMParser:
 
     def normalize_subscribe_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         event_type = str(payload.get("event_type") or "")
-        if event_type not in ["p2p_chat_receive_msg", "group_chat_at_bot"]:
+        if event_type not in _MESSAGE_EVENTS:
             return payload
 
         event = dict(payload.get("event") or {})
@@ -240,60 +254,22 @@ class QxtIMParser:
             if event_type == "group_chat_at_bot"
             else {"to_single_uid": sender_uid}
         )
-        return build_im_receive_event(
-            chat_id=chat_id,
-            user_id=sender_account,
-            content=content,
-            attachments=[],
-            metadata={
-                "provider": "qxt",
-                "frontend_id": self.frontend_id,
-                "event_type": str(payload.get("event_type", "")),
-                "chat_type": str(message.get("chat_type", "")),
-                "message_type": str(message.get("type", "")),
-                "message_id": str(message.get("message_id", "")),
-                "timestamp": str(payload.get("timestamp", "")),
-                "source": "subscribe",
-                "reply_target": {
-                    "type": "qxt",
-                    "frontend_id": self.frontend_id,
-                    **recipient,
-                },
-            },
-        )
-
-    async def _post_json(
-        self,
-        *,
-        url: str,
-        params: dict[str, str],
-        json_payload: dict[str, Any],
-        log_label: str,
-    ) -> dict[str, Any]:
-        async with get_dispatch_session().post(
-            url,
-            params=params,
-            json=json_payload,
-        ) as response:
-            response_text = await response.text()
-            logger.info(
-                "{} response status={} body_len={}",
-                log_label,
-                response.status,
-                len(response_text),
-            )
-            if response.status >= 500:
-                raise RuntimeError(
-                    f"{log_label} failed with {response.status}: {response_text}"
-                )
-            if response.status >= 400:
-                raise RuntimeError(
-                    f"{log_label} rejected with {response.status}: {response_text}"
-                )
-            return {
-                "status": response.status,
-                "body": response_text,
-            }
+        metadata = {
+            "provider": "qxt",
+            "frontend_id": self.frontend_id,
+            "event_type": event_type,
+            "chat_type": str(message.get("chat_type", "")),
+            "message_type": str(message.get("type", "")),
+            "message_id": str(message.get("message_id", "")),
+            "timestamp": str(payload.get("timestamp", "")),
+            "source": "subscribe",
+            "reply_target": {"type": "qxt", "frontend_id": self.frontend_id, **recipient},
+        }
+        return {
+            "event_type": "im_message_receive",
+            "event": {"chat_id": chat_id, "user_id": sender_account, "content": content,
+                      "attachments": [], "metadata": metadata},
+        }
 
     async def _send_message(
         self,
@@ -303,29 +279,19 @@ class QxtIMParser:
         message_type: str,
         message: dict[str, Any],
     ) -> dict[str, Any]:
-        return await self._post_json(
-            url=self.send_msg_url,
-            params={"access_token": access_token},
-            json_payload=send_meta | {"type": message_type, "message": message},
-            log_label="send_message",
-        )
+        async with get_dispatch_session().post(self.send_msg_url, params={"access_token": access_token},
+                json={**send_meta, "type": message_type, "message": message}) as response:
+            body = await response.text()
+            logger.info("send_message response status={} body_len={}", response.status, len(body))
+            check_response_status("send_message", response.status, body)
+            return {"status": response.status, "body": body}
 
     async def post_message(self, *, payload: dict[str, object]) -> dict[str, object]:
-        target = payload["metadata"]["reply_target"]
-        if target.get("type") != "qxt":
-            raise ValueError("qxt reply_target is required")
-        recipient = {
-            key: target[key]
-            for key in ("to_group_id", "to_single_uid")
-            if target.get(key)
-        }
-        if len(recipient) != 1:
-            raise ValueError("qxt requires exactly one recipient")
-        attachments = payload.get("attachments") or []
-        for attachment in attachments:
-            if (attachment.get("storage") != "qxt" or attachment.get("frontend_id") != self.frontend_id
-                    or not str(attachment.get("media_id") or "").strip()):
-                raise ValueError("QXT requires media uploaded for this frontend")
+        recipient = self.recipient(payload["metadata"]["reply_target"])
+        try:
+            media_ids = [qxt_media_id(a, self.frontend_id) for a in payload.get("attachments") or []]
+        except ValueError as exc:
+            raise ValueError("QXT requires media uploaded for this frontend") from exc
         if not self.send_msg_url:
             raise RuntimeError("send_msg_url is not configured")
         token = await self.get_access_token()
@@ -333,13 +299,14 @@ class QxtIMParser:
         if str(payload.get("content") or "").strip():
             result["message"] = await self._send_message(send_meta=recipient, access_token=token,
                 message_type="text", message={"content": payload["content"]})
-        for attachment in attachments:
+        for media_id in media_ids:
             response = await self._send_message(send_meta=recipient, access_token=token,
-                message_type="file", message={"media_id": attachment["media_id"]})
-            result["attachments"].append({"media_id": attachment["media_id"], "response": response})
+                message_type="file", message={"media_id": media_id})
+            result["attachments"].append({"media_id": media_id, "response": response})
         return result
 
-    async def upload_outbound_attachment(self, *, data: bytes, filename: str, content_type: str) -> dict:
+    async def upload_outbound_attachment(self, *, data: bytes, filename: str, content_type: str,
+                                         sha256: str | None = None) -> dict:
         parsed = urlparse(self.send_msg_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise RuntimeError("send_msg_url is not configured")
@@ -354,7 +321,7 @@ class QxtIMParser:
         log_url = f"{parsed.scheme}://{parsed.netloc.rsplit('@', 1)[-1]}/v2/media/upload"
         context = (f"frontend_id={self.frontend_id} filename={filename!r} file_bytes={len(data)} "
                    f"content_type={content_type!r} upload_type={upload_type} "
-                   f"sha256={hashlib.sha256(data).hexdigest()} endpoint={log_url}")
+                   f"sha256={sha256 or hashlib.sha256(data).hexdigest()} endpoint={log_url}")
 
         def response_summary(text: str) -> str:
             for secret in (token, self.appsecret, self.token):

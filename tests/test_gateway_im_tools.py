@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from typing import Any
 
 import pytest
 
-from channel_gateway import feishu_im_tool
 from channel_gateway import qxt_im_tool as im_tools
 from channel_gateway import qxt_im_tool
 
@@ -54,129 +52,6 @@ class FakeSession:
     def post(self, url: str, **kwargs: Any) -> FakeResponse:
         self.calls.append({"method": "POST", "url": url, **kwargs})
         return self.responses.pop(0)
-
-
-class CapturingFeishuParser(feishu_im_tool.FeishuIMParser):
-    def __init__(self) -> None:
-        super().__init__(frontend_id="feishu", frontend_config={})
-        self.sent: list[dict[str, Any]] = []
-
-    def _reply_message_sync(
-        self,
-        reply_target: dict[str, Any],
-        message_type: str,
-        content: str,
-    ) -> dict[str, Any]:
-        record = {
-            "mode": "reply",
-            "target": dict(reply_target),
-            "message_type": message_type,
-            "content": content,
-        }
-        self.sent.append(record)
-        return record
-
-    def _send_message_sync(
-        self,
-        reply_target: dict[str, Any],
-        message_type: str,
-        content: str,
-    ) -> dict[str, Any]:
-        record = {
-            "mode": "send",
-            "target": dict(reply_target),
-            "message_type": message_type,
-            "content": content,
-        }
-        self.sent.append(record)
-        return record
-
-
-@pytest.mark.asyncio
-async def test_feishu_post_message_renders_markdown_as_interactive_card() -> None:
-    parser = CapturingFeishuParser()
-
-    result = await parser.post_message(
-        payload={
-            "content": "# Title\n\n- item\n\n```python\nprint('ok')\n```",
-            "metadata": {
-                "reply_target": {
-                    "type": "feishu",
-                    "receive_id_type": "chat_id",
-                    "receive_id": "oc_1",
-                    "message_id": "om_1",
-                    "reply_in_thread": True,
-                }
-            },
-        }
-    )
-
-    assert result["message"]["mode"] == "reply"
-    assert result["message"]["message_type"] == "interactive"
-    card = json.loads(result["message"]["content"])
-    assert card["config"] == {"wide_screen_mode": True}
-    assert any(element.get("tag") == "markdown" for element in card["elements"])
-    assert any(element.get("tag") == "div" for element in card["elements"])
-
-
-@pytest.mark.asyncio
-async def test_feishu_post_message_renders_links_as_post() -> None:
-    parser = CapturingFeishuParser()
-
-    result = await parser.post_message(
-        payload={
-            "content": "see [docs](https://example.com/docs)",
-            "metadata": {
-                "reply_target": {
-                    "type": "feishu",
-                    "receive_id_type": "open_id",
-                    "receive_id": "ou_1",
-                }
-            },
-        }
-    )
-
-    assert result["message"]["mode"] == "send"
-    assert result["message"]["message_type"] == "post"
-    body = json.loads(result["message"]["content"])
-    assert body["zh_cn"]["content"][0] == [
-        {"tag": "text", "text": "see "},
-        {"tag": "a", "text": "docs", "href": "https://example.com/docs"},
-    ]
-
-
-def test_feishu_inbound_interactive_extracts_card_text() -> None:
-    parser = feishu_im_tool.FeishuIMParser(frontend_id="feishu", frontend_config={})
-    message = type(
-        "Message",
-        (),
-        {
-            "message_type": "interactive",
-            "message_id": "om_1",
-            "content": json.dumps(
-                {
-                    "header": {"title": {"tag": "plain_text", "content": "Header"}},
-                    "elements": [
-                        {"tag": "markdown", "content": "**Hello**"},
-                        {
-                            "tag": "button",
-                            "text": {"tag": "plain_text", "content": "Open"},
-                            "url": "https://example.com",
-                        },
-                    ],
-                }
-            ),
-        },
-    )()
-
-    attachments, content = parser._extract_inbound_content(
-        user_id="ou_1",
-        attachment_group="oc_1",
-        message=message,
-    )
-
-    assert attachments == []
-    assert content == "**Hello**\nOpen\nlink: https://example.com\ntitle: Header"
 
 
 @pytest.mark.asyncio
@@ -330,6 +205,19 @@ async def test_qxt_sends_uploaded_media_without_reupload(monkeypatch, recipient,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [{"frontend_id": "other"}, {"storage": "minio"}, {"media_id": "  "}])
+async def test_qxt_validates_all_media_before_sending_text_or_files(monkeypatch, invalid):
+    parser = im_tools.QxtIMParser(frontend_id="qxt", frontend_config={"send_msg_url": "https://qxt.example/send"})
+    token = AsyncMock()
+    monkeypatch.setattr(parser, "get_access_token", token)
+    media = {"storage": "qxt", "frontend_id": "qxt", "media_id": "m"}
+    with pytest.raises(ValueError, match="QXT requires media uploaded for this frontend"):
+        await parser.post_message(payload={"content": "report", "attachments": [media, {**media, **invalid}],
+                                          "metadata": {"reply_target": {"type": "qxt", "to_group_id": "g"}}})
+    token.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reply", [{}, {"media_id": ""}, {"media_id": 123}])
 async def test_qxt_upload_requires_a_valid_media_id(monkeypatch, reply):
     parser = im_tools.QxtIMParser(frontend_id="qxt", frontend_config={"send_msg_url": "https://qxt.example/send"})
@@ -396,34 +284,28 @@ async def test_qxt_upload_timeout_is_logged_and_propagated(monkeypatch):
     assert "event=transport_error" in logged and "error_type=TimeoutError" in logged
     assert "timeout_seconds=30" in logged and "event=completed" not in logged
 
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("filename,content_type,kind,key,file_type", [
-    ("report.pdf", "application/pdf", "file", "file_key", "pdf"),
-    ("photo.png", "image/png", "image", "image_key", None),
-    ("voice.opus", "audio/ogg", "audio", "file_key", "opus"),
-    ("video.mp4", "video/mp4", "video", "file_key", "mp4"),
-])
-async def test_feishu_upload_and_media_reply(monkeypatch, filename, content_type, kind, key, file_type):
-    parser = CapturingFeishuParser()
-    uploads = []
-    def upload(request):
-        body = request.request_body
-        stream = body.image if kind == "image" else body.file
-        uploads.append(stream.read())
-        if file_type:
-            assert body.file_type == file_type and body.file_name == filename
-        else:
-            assert body.image_type == "message"
-        return SimpleNamespace(success=lambda: True, data=SimpleNamespace(**{key: "media-key"}))
-    api = SimpleNamespace(create=upload)
-    monkeypatch.setattr(parser, "_get_api_client", lambda: SimpleNamespace(
-        im=SimpleNamespace(v1=SimpleNamespace(image=api, file=api))))
-    media = await parser.upload_outbound_attachment(data=b"file bytes", filename=filename, content_type=content_type)
-    assert media == {"storage": "feishu", "frontend_id": "feishu", "upload_type": kind, key: "media-key"}
-    await parser.post_message(payload={"content": "", "attachments": [media],
-        "metadata": {"reply_target": {"type": "feishu", "message_id": "om_1", "receive_id": "oc_1"}}})
-    assert uploads == [b"file bytes"]
-    assert len(parser.sent) == 1 and parser.sent[0]["mode"] == "reply"
-    assert parser.sent[0]["message_type"] == kind
-    assert json.loads(parser.sent[0]["content"]) == {key: "media-key"}
+@pytest.mark.parametrize('send_status', [200, 503])
+async def test_qxt_publication_uploads_then_sends_and_returns_only_ack(monkeypatch, send_status):
+    import hashlib
+    from agent_backend.models import Attachment
+    parser = im_tools.QxtIMParser(frontend_id='web-business', frontend_config={
+        'app_id':'app','corp_id':'corp','access_url':'https://qxt.example/token','send_msg_url':'https://qxt.example/send'})
+    session = FakeSession([
+        FakeResponse(text='{"access_token":"token-1"}'),
+        FakeResponse(json_data={'media_id':'media-private'}),
+        FakeResponse(text='{"access_token":"token-2"}'),
+        FakeResponse(status=send_status,text='{}'),
+    ])
+    monkeypatch.setattr(qxt_im_tool,'get_dispatch_session',lambda:session)
+    attachment = Attachment(attachment_id='a',filename='a.pdf',size=3,sha256=hashlib.sha256(b'pdf').hexdigest())
+    task = parser.publish_attachment(row={'gateway_context':{'reply_target':{'type':'qxt','to_single_uid':'uid'}}},
+        attachment=attachment,data=b'pdf')
+    if send_status == 200:
+        assert await task == {'delivered':True}
+    else:
+        with pytest.raises(RuntimeError,match='503'):
+            await task
+    assert [c['method'] for c in session.calls] == ['GET','POST','GET','POST']
+    assert session.calls[1]['url'].endswith('/v2/media/upload')
+    assert session.calls[3]['json'] == {'to_single_uid':'uid','type':'file','message':{'media_id':'media-private'}}

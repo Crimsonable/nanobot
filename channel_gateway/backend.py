@@ -1,10 +1,13 @@
 """Read execution output through the Agent protocol, with call-local cursors."""
 import asyncio
 from urllib.parse import quote
-from channel_gateway.event_stream import proxy_stream
+
+import httpx
 
 from agent_backend.adapter_client import AdapterClient
-from agent_backend.models import Result
+from agent_backend.cancellation import is_cancel_command
+from agent_backend.models import BUCKET_INTERRUPTED, Result
+from channel_gateway.event_stream import EventStreamProxy, forward_events
 
 
 class BackendGateway:
@@ -26,34 +29,55 @@ class BackendGateway:
                 self.clients[bucket_id] = current
             return current[1]
 
-    async def stream(self, row, request):
+    async def stream(self, row, *, initial=False):
         client = await self.client(row["bucket_id"])
-        return await proxy_stream(client.http,
-            "/v1/requests/" + quote(row["request_id"], safe="") + "/events/stream", request)
+        return EventStreamProxy(client.http, row["request_id"], initial=initial,
+                                idle_seconds=self.service.config.limits.request_seconds)
 
-    async def poll(self, row):
+    async def wait_result(self, row):
         rid = row["request_id"]
-        remote = await self.service.control.request(row["frontend_id"], rid)
+        idle_seconds = self.service.config.limits.request_seconds
+        async with asyncio.timeout(idle_seconds) as idle:
+            remote = await self.service.control.request(row["frontend_id"], rid, wait_admission=True)
+            result = await self.poll(row, remote=remote)
+            if result is not None:
+                return result
+            client = await self.client(row["bucket_id"])
+            path = "/v1/requests/" + quote(rid, safe="") + "/events/stream"
+            # Subscribe after the snapshot cursor. Events committed in between are replayed.
+            async with client.http.stream("GET", path, params={"after": row["last_sequence"]},
+                                          headers={"Accept": "text/event-stream"}, timeout=httpx.Timeout(30, read=None)) as upstream:
+                upstream.raise_for_status()
+                async for _ in forward_events(upstream, idle_seconds, on_progress=idle.reschedule):
+                    pass
+            result = await self.poll(row)
+            if result is None:
+                raise httpx.RemoteProtocolError("request event stream ended without a terminal result")
+            return result
+
+    async def poll(self, row, *, remote=None):
+        rid = row["request_id"]
+        if remote is None:
+            remote = await self.service.control.request(row["frontend_id"], rid)
         row["submit"] = remote["submit"]
         row["status"] = remote["status"]
         terminal = remote.get("result")
-        missing = terminal and terminal.get("error") == "BUCKET_MISSING_EXECUTION_INTERRUPTED"
-        if missing or (terminal and not remote.get("admitted")):
-            attachments = self.service.artifacts.attachments(rid)
-            result = Result(**terminal, attachments=attachments, partial=bool(attachments))
-            if row["submit"]["content"].strip().lower() == "/cancel" and result.status == "completed":
-                result = result.model_copy(update={"content": "停止请求已处理。"})
-            return result
-        if not remote.get("admitted"):
+        if remote.get("admitted") and (terminal or {}).get("error") != BUCKET_INTERRUPTED:
+            client = await self.client(row["bucket_id"])
+            snapshot = await client.snapshot(rid)
+            row["last_sequence"] = snapshot.last_sequence
+            row["session_title"] = snapshot.session_title
+            result = snapshot.result
+            if result is None:
+                return None
+        elif terminal:
+            result = Result(**terminal)
+            if result.status == "completed" and is_cancel_command(row["submit"]["content"]):
+                result.content = "停止请求已处理。"
+        else:
             return None
-        client = await self.client(row["bucket_id"])
-        snapshot = await client.request(rid)
-        row["session_title"] = snapshot.get("session_title")
-        if snapshot.get("result"):
-            result = Result.model_validate(snapshot["result"])
-            self.service.artifacts.validate_result(row, result.attachments)
-            return result
-        return None
+        row["status"] = result.status
+        return result
 
     async def close(self):
         for _, client in self.clients.values():

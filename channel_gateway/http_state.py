@@ -9,12 +9,7 @@ _dispatch_session: aiohttp.ClientSession | None = None
 
 def init_dispatch_session() -> aiohttp.ClientSession:
     global _dispatch_session
-    connector = aiohttp.TCPConnector()
-
-    _dispatch_session = aiohttp.ClientSession(
-        timeout=aiohttp.ClientTimeout(total=SEND_MSG_TIMEOUT),
-        connector=connector,
-    )
+    _dispatch_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=SEND_MSG_TIMEOUT))
     return _dispatch_session
 
 
@@ -30,3 +25,9 @@ async def close_dispatch_session() -> None:
         return
     await _dispatch_session.close()
     _dispatch_session = None
+
+
+def check_response_status(operation: str, status: int, body: str) -> None:
+    if status >= 400:
+        reason = "failed" if status >= 500 else "rejected"
+        raise RuntimeError(f"{operation} {reason} with {status}: {body}")

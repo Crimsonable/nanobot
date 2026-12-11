@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -65,7 +64,7 @@ async def test_web_callback_includes_native_title(system):
     row = await accept(system)
     result = await answer(system, row, title="Callback title")
     channels = ChannelService(gw.config)
-    parser = SimpleNamespace(post_message=AsyncMock())
-    channels.parsers["web"] = parser
+    parser = channels.parser("web", "web")
+    parser.post_message = AsyncMock()
     await channels.deliver(row, result)
     assert parser.post_message.call_args.kwargs["payload"]["metadata"]["session_title"] == "Callback title"

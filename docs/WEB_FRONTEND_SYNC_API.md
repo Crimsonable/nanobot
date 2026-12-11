@@ -26,6 +26,7 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 | --- | --- | --- | --- |
 | `user_id` | `string` | 是 | 用户唯一标识，用于区分身份及用户工作目录。同一用户保持不变，长度 1～500 |
 | `chat_id` | `string` | 否 | 会话标识，在同一 `frontend_id + user_id` 下区分会话。相同值继续原会话，新值开启另一会话。省略、`null` 或纯空白时使用 `default`，建议显式填写 |
+| `project_path` | `string / null` | 否 | 新会话的工作目录。支持当前用户工作区内已存在目录的相对路径或服务端绝对路径，使用 `/` 分隔。省略或传 `null` 时，新会话使用用户根目录，已有会话沿用绑定目录 |
 | `request_id` | `string` | 否 | 单条消息的唯一编号，用于执行关联、查询及取消；Gateway 不进行请求去重。建议前端生成全局唯一 UUID，非空时最长 100 字符；省略、`null` 或空字符串时后端生成。每条新消息使用新编号 |
 | `content` | `string` | 是 | 用户文本或附件处理要求，最长 200000 字符。仅传附件时也须提供，可填空字符串 |
 | `attachments` | `array` | 否 | 附件引用列表，默认 `[]`，最多 32 个。支持 URL 字符串或附件对象，详见第 4 节；不传文件二进制或 Base64 |
@@ -33,6 +34,27 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 | `stream` | `boolean` | 否 | 默认 `false`，等待完成后返回 JSON；设为 `true` 时在同一响应中接收原生事件 SSE，见第 7 节。仅接受 JSON 布尔值 |
 
 未知请求字段会被忽略。参考异步文档中的 `raw` 不是本接口支持的业务字段，需要保留的信息放入 `metadata`。
+
+在工作区目录列表中选中“项目/巡检”后，可直接提交该目录的 `relative_path`。假设该用户工作区为 `/mnt/env/workspaces/web-test/alice`，以下两种写法等价。
+
+```json
+{"user_id":"alice","chat_id":"inspection-1","project_path":"项目/巡检","content":"列出项目文件"}
+```
+
+```json
+{"user_id":"alice","chat_id":"inspection-1","project_path":"/mnt/env/workspaces/web-test/alice/项目/巡检","content":"继续分析"}
+```
+
+首次请求绑定工作目录。后续消息可省略路径，同一目录可用多个 `chat_id`。显式选择根目录可传 `""` 或 `"."`。路径由服务端按 `frontend_id + user_id` 校验，业务接入方应从登录身份确定 `user_id`。只读工作区可创建项目会话，写入权限沿用工作区配置。绑定目录改名或删除后，原会话按旧路径访问会返回 404。
+
+| 状态码 | 项目目录相关原因 |
+| --- | --- |
+| 400 | 路径格式无效，或在异步入站入口指定了项目路径 |
+| 403 | 路径超出本人工作区、包含 `..`、经过符号链接、指向普通文件，或工作区禁止访问 |
+| 404 | 指定目录不存在 |
+| 409 | 已有 `chat_id` 绑定了其他目录，换用新的 `chat_id` 可在所选目录开始对话 |
+
+项目会话中的相对工具路径和生成文件以项目目录为基准。通过工作区文件接口选取的入站附件，其 `attachments[].path` 仍填写相对于用户工作区根的路径。
 
 请求示例：
 
@@ -111,7 +133,7 @@ HTTP 200 只表示接口正常返回，前端仍须检查 `status`。例如 `sta
 
 ## 2. 超时与查询请求
 
-同步等待上限由后端 `control.limits.request_seconds` 控制，默认 600 秒。前端客户端和反向代理的读取超时应大于该值。
+Gateway 使用 `control.limits.request_seconds`（默认 600 秒）限制等待新事件的时间。每条连接独立计时。SSE 收到完整的新事件时重新计时，心跳、重复游标和未结束的帧不续时。Gateway 转发完整的 `adapter.result` 后结束连接。同步 JSON 同样订阅该请求的事件，并在收到结束事件时读取最终结果。连续 600 秒没有新事件时，SSE 结束连接，等待 JSON 的调用返回 504。已接收的任务继续执行，前端可按请求 ID 查询或续传。
 
 等待超时响应（HTTP 504）：
 
@@ -190,7 +212,7 @@ POST /requests/web-test/web-msg-20261028-001/cancel
 
 ### 4.2 接收附件
 
-AI 生成文件由 `publish_attachment` 由插件直接调用 Gateway，Gateway 将 Web 附件上传到该 frontend 配置的 MinIO。前端用 `filename` 展示、用 `url` 下载。
+AI 生成文件通过 `publish_attachment` 调用 Adapter 转发 Gateway，Gateway 将 Web 附件上传到该 frontend 配置的 MinIO。URL 直接作为工具结果返回 Agent，Adapter 同时保存成功回执并汇总到最终 attachments。前端继续使用 filename 展示、url 下载，SSE 的 adapter.result 和异步回调也提供同一附件列表。Gateway 不保存附件回执。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -293,7 +315,7 @@ AI 生成文件由 `publish_attachment` 由插件直接调用 Gateway，Gateway 
 
 `user_id` 是用户标识，`chat_id` 是业务会话标识，`request_id` 是单条消息编号。OpenCode 内部 `session_id` 由后端维护，前端不需要填写；详见 [日志与 ID 约定](SESSION_LOGGING.md)。
 
-异步接口 `POST /inbound/{frontend_id}` 在 CU 接收请求后返回 JSON 请求状态，后台读取最终结果并通过渠道/回调发送回复，不订阅 SSE；同步与异步调用不能共用同一 `request_id`。同步与异步请求均直接调用 Gateway。同步模式无需业务回调；异步接入的 `send_msg_url` 用于指定回复回调地址。
+异步接口 `POST /inbound/{frontend_id}` 在 CU 接收请求后返回 JSON 请求状态，后台通过请求事件流等待最终结果，再通过渠道回调发送回复。同步与异步调用不能共用同一 `request_id`。同步与异步请求均直接调用 Gateway。同步模式无需业务回调；异步接入的 `send_msg_url` 用于指定回复回调地址。
 
 附件链路说明见 [附件协议](ATTACHMENT_UPLOAD_API.md)。
 
@@ -307,8 +329,10 @@ Gateway 逐字节转发上游响应体，包括事件名、id、data、注释心
 
 SSE 外层事件名统一为 `adapter.event`（消息、工具等事件）、`adapter.session`（标题）、`adapter.result`（最终结果）。`adapter.event` 的 data 保留 `{id,type,properties}`，内层 `message.*`、`session.*`、permission/question 类型不变，所有现有事件和 delta 继续输出。前端监听 `adapter.event`，历史重放也使用该名称。
 
+收到 `question.asked` 后，前端可在同一会话使用新的 `request_id` 发送普通消息。新消息入队后，后端关闭等待中的提问，原请求被中断时返回 `cancelled`，新消息的回复归新请求。若 60 秒内没有新消息，后端会通知模型用户未回答，由原请求继续处理。前端应根据 `question.rejected` 或原请求终态收起旧选项。
+
 使用 `Last-Event-ID` 或 `after`，游标由 Adapter 校验和解释。收到 `adapter.result` 后，上游结束本请求的流。
 
-上游连接建立前的错误返回对应 HTTP 状态及响应体；建立后的网络错误直接结束连接，不插入自定义 SSE 错误。客户端断开会关闭对应上游连接，不取消执行。Gateway 不等待流式接收确认，CU 独立观察执行终态并按空闲策略回收桶。
+上游连接建立前的错误返回对应 HTTP 状态及响应体。建立后的网络错误结束连接。客户端断开会关闭对应上游连接。Adapter 持久化终态后通知 CU 释放占用，桶按空闲策略回收。
 
 浏览器应自行保存需要的历史和游标。Gateway 重启丢失内存队列和未完成回调上下文；已交给执行端的任务仍由 CU/执行端管理。恢复结果和重放取决于上游仍可用的请求/会话数据，Gateway 不承诺本地历史查询。

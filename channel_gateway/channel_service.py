@@ -1,60 +1,73 @@
-"""Channel adapters are owned by Gateway; preserve existing external payload contracts."""
+"""Route channels at the Gateway boundary, independently of frontend runtime."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from fastapi import HTTPException
 
 from agent_backend.config import ControlConfig
-from agent_backend.models import Result
+from agent_backend.ingress import GatewayContext
+from channel_gateway.channel_parser import ChannelOutput
 
 
 class ChannelService:
     def __init__(self, config: ControlConfig):
         self.config = config
-        self.parsers: dict = {}
+        self.parsers = {}
 
-    async def start(self, dispatch: Callable[[str, dict], Awaitable[None]]) -> None:
-        import asyncio
+    def parser(self, frontend_id, channel):
+        key = (frontend_id, channel)
+        if key not in self.parsers:
+            frontend = self.config.frontends.get(frontend_id)
+            if frontend is None:
+                raise HTTPException(404, "frontend is not registered")
+            binding = frontend.channel_bindings().get(channel)
+            if binding is None:
+                raise HTTPException(404, "channel is not configured for this frontend")
+            from channel_gateway.qxt_im_tool import QxtIMParser
+            from channel_gateway.web_im_tool import WebIMParser
+            parser_type = {"web": WebIMParser, "qxt": QxtIMParser}[channel]
+            parser = parser_type(frontend_id=frontend_id, frontend_config=binding)
+            parser.start()
+            self.parsers[key] = parser
+        return self.parsers[key]
 
+    async def start(self, dispatch=None):
         from channel_gateway.http_state import init_dispatch_session
         init_dispatch_session()
         for frontend_id, frontend in self.config.frontends.items():
-            raw = dict(frontend.channel_config)
+            for channel in frontend.channel_bindings():
+                self.parser(frontend_id, channel)
 
-            async def receive(payload: dict, frontend_id: str = frontend_id) -> None:
-                await dispatch(frontend_id, payload)
+    @staticmethod
+    def context(remote):
+        if remote.get("gateway_context"):
+            return GatewayContext.model_validate(remote["gateway_context"])
+        # Read historical CU records without changing their stored submissions.
+        metadata = remote["submit"].get("metadata", {})
+        return GatewayContext(channel=metadata.get("provider", "web"), mode="callback",
+                              reply_target=metadata.get("reply_target", {}))
 
-            if frontend.provider == "qxt":
-                from channel_gateway.qxt_im_tool import QxtIMParser
-                parser = QxtIMParser(frontend_id=frontend_id, frontend_config=raw)
-            elif frontend.provider == "feishu":
-                from channel_gateway.feishu_im_tool import FeishuIMParser
-                parser = FeishuIMParser(frontend_id=frontend_id, frontend_config=raw,
-                    dispatch_event=receive, main_loop=asyncio.get_running_loop())
-            else:
-                from channel_gateway.web_im_tool import WebIMParser
-                parser = WebIMParser(frontend_id=frontend_id, frontend_config=raw)
-            self.parsers[frontend_id] = parser
-            parser.start()
+    async def parse_inbound(self, frontend_id, channel, payload):
+        return await self.parser(frontend_id, channel).parse_inbound(payload)
 
-    async def deliver(self, record: dict, result: Result) -> None:
-        identity = record["submit"]["identity"]
-        # Routing metadata comes from the inbound request, never the model.
-        metadata = {**record["metadata"], "frontend_id": identity["frontend_id"],
-                    "provider": self.config.frontends[identity["frontend_id"]].provider,
-                    "user_id": identity["user_id"], "request_id": result.request_id}
-        if result.usage:
-            metadata["usage"] = result.usage.model_dump()
-        if self.config.frontends[identity["frontend_id"]].provider == "web":
-            metadata["session_title"] = record.get("session_title")
-        content = result.content
-        attachments = [a.model_dump(mode="json") for a in result.attachments]
-        await self.parsers[identity["frontend_id"]].post_message(payload={
-            "chat_id": record["chat_id"], "content": content,
-            "attachments": attachments,
-            "metadata": metadata,
-        })
+    async def output(self, row, result=None, *, channel=None, mode=None, stream=None):
+        context = self.context(row)
+        channel = channel or context.channel
+        mode = mode or context.mode
+        parser = self.parser(row["frontend_id"], channel)
+        if mode == "sse" and not parser.supports_sse:
+            raise HTTPException(400, "channel does not support SSE")
+        return await parser.parse_outbound(ChannelOutput(row, mode, result, stream))
 
-    async def stop(self) -> None:
+    async def deliver(self, row, result):
+        return await self.output(row, result, mode="callback")
+
+    async def publish_attachment(self, row, attachment, data):
+        context = self.context(row)
+        frontend = self.config.frontends[row["frontend_id"]]
+        return await self.parser(row["frontend_id"], context.channel).publish_attachment(
+            row=row, attachment=attachment, data=data, storage=frontend.attachment_storage)
+
+    async def stop(self):
         from channel_gateway.http_state import close_dispatch_session
         for parser in self.parsers.values():
             parser.stop()

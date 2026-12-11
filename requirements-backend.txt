@@ -8,6 +8,5 @@ aiohttp==3.14.3
 loguru==0.7.3
 boto3==1.43.97
 pycryptodome==3.23.0
-lark-oapi==1.5.5
 python-multipart==0.0.32
 zhicheng-sdk==0.14.5

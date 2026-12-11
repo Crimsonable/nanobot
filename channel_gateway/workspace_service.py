@@ -11,9 +11,8 @@ import stat
 import time
 from pathlib import Path
 
-import yaml
-
 from agent_backend.models import digest, uid
+from agent_backend.workspace_access import workspace_access
 from agent_backend.workspace_models import WorkspaceError
 from agent_backend.workspace_storage import (
     WorkspaceStorage,
@@ -58,37 +57,7 @@ class WorkspaceService:
         config = self.gateway.config
         if identity.frontend_id not in config.frontends:
             raise WorkspaceError("FRONTEND_NOT_FOUND", "frontend is not registered", 404)
-        runtime = config.bucket_for(identity.frontend_id)
-        access = "read_write"
-        if runtime.permissions_file:
-            text = str(runtime.permissions_file).replace("{frontend_id}", identity.frontend_id)
-            if text.startswith("/mnt/common/"):
-                text = str(runtime.common_root) + text[len("/mnt/common") :]
-            try:
-                raw = yaml.safe_load(Path(text).read_text(encoding="utf-8")) or {}
-                users = raw.get("users", [])
-                keys = [(u.get("frontend_id"), u["user_id"]) for u in users]
-                if len(set(keys)) != len(keys):
-                    raise ValueError("duplicate users")
-                for patch in [
-                    raw.get("defaults", {}),
-                    *(
-                        u
-                        for u in users
-                        if u["user_id"] == identity.user_id
-                        and u.get("frontend_id") in (None, identity.frontend_id)
-                    ),
-                ]:
-                    access = patch.get("filesystem", {}).get("workspace", access)
-            except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
-                raise WorkspaceError(
-                    "POLICY_UNAVAILABLE", "workspace permission configuration is invalid", 503
-                ) from None
-        if access not in {"read_write", "read_only", "none"}:
-            raise WorkspaceError("POLICY_UNAVAILABLE", "invalid workspace access policy", 503)
-        if access == "none" or (write and access != "read_write"):
-            raise WorkspaceError("WORKSPACE_FORBIDDEN", "workspace operation is not permitted", 403)
-        return access
+        return workspace_access(config.bucket_for(identity.frontend_id), identity, write)
 
     async def context(self, identity, write=False):
         await self.io(self.access, identity, write)

@@ -34,7 +34,7 @@ description: 处理模型回复文本中的图片引用（Markdown/纯文本）�
 
 4. 按工具返回值写回复：
    - 返回 `url`（Web 渠道）：用该 URL 写 Markdown `![alt](url)` 或纯文本链接。
-   - 返回 `media_id` 等媒体引用（QXT / 飞书渠道）：不要伪造 URL，也不要写 Markdown 图片；附件由 Gateway 随本轮回复发送。
+   - 返回 `delivered=true`（QXT 渠道）时，附件已发送给用户。不要伪造 URL 或写 Markdown 图片。
 5. 最终回复里不得出现本地绝对路径或相对路径。
 
 ## Rules
@@ -65,7 +65,7 @@ description: 生成 Markdown 时插入本地图片：先调用 `publish_attachme
 
 3. 按工具返回值处理：
    - 返回 `url`（Web 渠道）：在 Markdown 中写 `![alt](url)`。
-   - 返回 `media_id` 等媒体引用（QXT / 飞书渠道）：不要伪造 URL，也不要写图片语法；图片由 Gateway 作为附件单独发送，正文里用文字说明即可。
+   - 返回 `delivered=true`（QXT 渠道）时，图片已单独发送。正文用文字说明，不要伪造 URL 或写图片语法。
 4. Markdown 中不得保留本地路径（如 `/tmp/a.png`、`C:\\x\\y.png`）。
 
 ## Rules
