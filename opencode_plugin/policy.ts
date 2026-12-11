@@ -65,7 +65,10 @@ async function inputFor(config: any, sessionID: string, before?: string) {
   let cursor: string | undefined, reached = before === undefined
   while (true) {
     const url = new URL(`/api/session/${encodeURIComponent(sessionID)}/message`, `http://127.0.0.1:${config.opencode.port}`)
-    url.searchParams.set("limit", "200")
+    // Request routing normally needs only the latest user input. For an
+    // explicit tool message, retain the exact boundary across cursor pages.
+    if (!before) url.searchParams.set("type", "user")
+    url.searchParams.set("limit", !before ? "1" : cursor ? "32" : "2")
     if (cursor) url.searchParams.set("cursor", cursor)
     else url.searchParams.set("order", "desc")
     const response = await fetch(url, {headers: {authorization: "Basic " +
@@ -76,7 +79,8 @@ async function inputFor(config: any, sessionID: string, before?: string) {
       if (message.id === before) reached = true
       if (reached && message.type === "user") {
         const value = message.metadata?.managed
-        if (!value?.request_id || !Number.isFinite(value.deadline_at)) throw new Error("Missing trusted input metadata")
+        if (!value?.request_id || (value.deadline_at !== null && !Number.isFinite(value.deadline_at)))
+          throw new Error("Missing trusted input metadata")
         return {...value, input_message_id: message.id}
       }
     }
@@ -101,20 +105,29 @@ export async function scopeFor(ctx: any, config: any, sessionID: string, message
       !inside(directory, path.resolve(config.workspace_root, config.frontend_id)) ||
       directory === path.resolve(config.workspace_root, config.frontend_id))
     throw new Error("Missing managed root session")
+  // Match agent_backend.workspaces.workspace_path, including its Unicode code-point limit.
+  const userSegment = [...owner.user_id.replace(/[^\p{L}\p{N}._-]/gu, "-").replace(/^[.-]+|[.-]+$/g, "")]
+    .slice(0, 96).join("") || "user"
+  const workspace = path.resolve(config.workspace_root, config.frontend_id, userSegment)
+  if (!inside(directory, workspace) || fs.realpathSync(directory) !== directory)
+    throw new Error("Session directory or owner mismatch")
   if (config.behavior === "individual") {
     const expected = config.owner
     const identity = createHash("sha256").update(JSON.stringify({frontend_id:expected.frontend_id,user_id:expected.user_id})).digest("hex")
     if (owner.frontend_id !== expected.frontend_id || owner.user_id !== expected.user_id ||
-        owner.identity_id !== identity || directory !== path.resolve(config.user_workspace))
+        owner.identity_id !== identity || workspace !== path.resolve(config.user_workspace))
       throw new Error("Individual bucket owner mismatch")
     const input = await inputFor(config, sessionID, messageID)
-    if (input.deadline_at * 1000 <= Date.now()) throw new Error("Request deadline expired")
+    if (input.deadline_at !== null && input.deadline_at * 1000 <= Date.now()) throw new Error("Request deadline expired")
+    const policy = policyFor(config.permissions_file, owner.frontend_id, owner.user_id, "individual", config.mounts ?? [])
+    if (directory !== workspace && policy.filesystem.workspace === "none") throw new Error("Project access denied")
     return {version:1, behavior:"individual", owner, root_session:info.id, request_id:input.request_id,
-      workspace:directory, policy:policyFor(config.permissions_file, owner.frontend_id, owner.user_id, "individual", config.mounts ?? []),
+      workspace, directory, policy,
       deadline_at:input.deadline_at, model_config_ref:input.model_config_ref,
       file_bytes:config.limits.file_bytes, spool_bytes:config.limits.spool_bytes}
   }
   const policy = policyFor(config.permissions_file, owner.frontend_id, owner.user_id)
+  if (directory !== workspace && policy.filesystem.workspace === "none") throw new Error("Project access denied")
   const privateFiles = [config.opencode.config_file, config.permissions_file, config.logging_file,
     config.frontend_config_file].filter(Boolean).map((value: string) => path.resolve(value))
   const app = path.resolve(config.common_root, config.frontend_id, "app")
@@ -128,11 +141,11 @@ export async function scopeFor(ctx: any, config: any, sessionID: string, message
         privateFiles.some((file: string) => inside(root, file))) throw new Error("Invalid public directory")
   }
   const input = await inputFor(config, sessionID, messageID)
-  if (input.deadline_at * 1000 <= Date.now()) throw new Error("Request deadline expired")
+  if (input.deadline_at !== null && input.deadline_at * 1000 <= Date.now()) throw new Error("Request deadline expired")
   const lock = path.join(config.state_root, "locks", createHash("sha256").update(info.id).digest("hex") + ".lock")
   fs.mkdirSync(path.dirname(lock), {recursive: true})
   return {version: 1, behavior:"pool", owner, root_session: info.id, request_id: input.request_id,
-    workspace: directory, policy, public_roots: publicRoots, private_files: privateFiles,
+    workspace, directory, policy, public_roots: publicRoots, private_files: privateFiles,
     sandbox: config.sandbox, deadline_at: input.deadline_at, model_config_ref:input.model_config_ref, lock_path: lock,
     file_bytes: config.limits.file_bytes, spool_bytes: config.limits.spool_bytes}
 }

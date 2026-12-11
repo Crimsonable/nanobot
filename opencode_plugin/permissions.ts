@@ -38,6 +38,7 @@ export function applyPermissions(scope: any, tool: string, input: any) {
   const access = policy.filesystem.workspace
   if (!["none", "read_only", "read_write"].includes(access)) throw new Error("Invalid workspace access")
   const workspace = path.resolve(scope.workspace)
+  const directory = path.resolve(scope.directory ?? workspace)
   const publicRoots = scope.public_roots.map((p: string) => path.resolve(p))
   const privateFiles = scope.private_files.map((p: string) => path.resolve(p))
   // A directory replaced by a link after session creation must not change scope.
@@ -47,12 +48,12 @@ export function applyPermissions(scope: any, tool: string, input: any) {
   if (tool.startsWith("opencode_")) throw new Error("Server control is not available to managed sessions")
   const args = structuredClone(input)
   const file = (value: string, write = false, search = false) =>
-    target(value, write ? writable : readable, workspace, privateFiles, search)
+    target(value, write ? writable : readable, directory, privateFiles, search)
   if (["read", "edit", "write"].includes(tool)) {
     if (!(tool === "read" && typeof args.path === "string" && args.path.startsWith("skill://")))
       args.path = file(args.path, ["edit", "write"].includes(tool), tool === "read")
   } else if (["glob", "grep"].includes(tool)) {
-    args.path = file(args.path ?? workspace, false, tool === "grep")
+    args.path = file(args.path ?? directory, false, tool === "grep")
     if (tool === "glob" && (typeof args.pattern !== "string" || path.isAbsolute(args.pattern) ||
         args.pattern.split(/[\\/]/).includes(".."))) throw new Error("Glob escapes its search directory")
   } else if (tool === "patch") {
@@ -64,11 +65,13 @@ export function applyPermissions(scope: any, tool: string, input: any) {
       throw new Error("Invalid shell command")
     const timeout = args.timeout ?? 120000
     if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) throw new Error("Invalid shell timeout")
-    const remaining = scope.deadline_at * 1000 - Date.now()
+    const remaining = scope.deadline_at === null ? timeout : scope.deadline_at * 1000 - Date.now()
     if (!Number.isFinite(remaining) || remaining <= 0) throw new Error("Request deadline expired")
-    const cwd = args.workdir === undefined ? (access === "none" ? "/" : workspace) : file(args.workdir)
+    const cwd = args.workdir === undefined ? (access === "none" ? "/" : file(directory)) : file(args.workdir)
     if (!fs.statSync(cwd).isDirectory()) throw new Error("Working directory is not a directory")
-    const argv = ["/usr/bin/flock", "--exclusive", "--close", scope.lock_path,
+    // A background command must not block later shell calls. Publication
+    // takes the exclusive side of this lock while copying a stable snapshot.
+    const argv = ["/usr/bin/flock", "--shared", "--close", scope.lock_path,
       scope.sandbox.binary, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
       "--clearenv", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/home/agent"]
     if (policy.sandbox.network) {
@@ -89,7 +92,7 @@ export function applyPermissions(scope: any, tool: string, input: any) {
       "--setenv", "PLAYWRIGHT_BROWSERS_PATH", "/opt/toolchain/browsers", "--", scope.sandbox.shell, "-c")
     if (!argv.every(value => typeof value === "string" && value.length > 0 && !value.includes("\0")))
       throw new Error("Invalid sandbox scope")
-    return {argv, host_workdir: workspace, timeout_ms: Math.max(1, Math.ceil(Math.min(timeout, remaining)))}
+    return {argv, host_workdir: directory, timeout_ms: Math.max(1, Math.ceil(Math.min(timeout, remaining)))}
   }
   return {args}
 }

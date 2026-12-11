@@ -1,9 +1,11 @@
 """The trusted plugin's local helper uses secure local file descriptors and locks."""
 
 import importlib.util
+import os
 import sys
 import time
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -29,8 +31,8 @@ def publication(tmp_path):
             "file_bytes": 100,
             "spool_bytes": 100,
         },
-        "root": str(tmp_path / "publications"),
-        "key": "one",
+        "root": str(tmp_path / "runtime/web/bucket/publications"),
+        "key": str(uuid4()),
         "files": [{"path": "report.txt"}],
     }
     return helper, body, workspace
@@ -77,7 +79,7 @@ def test_snapshot_rejects_unsafe_or_excessive_input(publication, tmp_path, kind)
 def test_expired_snapshot_releases_quota(publication):
     helper, body, _ = publication
     old = helper.snapshot(body)
-    (Path(body["root"]) / "one/expires").write_text("0")
+    (Path(body["root"]) / body["key"] / "expires").write_text("0")
     body["key"] = "two"
     body["scope"]["spool_bytes"] = 6
     assert helper.snapshot(body)[0]["size"] == 6
@@ -86,11 +88,52 @@ def test_expired_snapshot_releases_quota(publication):
 
 def test_interrupted_copy_is_cleaned_under_quota_lock(publication):
     helper, body, _ = publication
-    orphan = Path(body["root"]) / "aborted"
+    orphan = Path(body["root"]) / str(uuid4())
     orphan.mkdir(parents=True)
     (orphan / "0.data").write_bytes(b"x" * 100)
     assert helper.snapshot(body)[0]["size"] == 6
     assert not orphan.exists()
+
+
+def test_sweep_preserves_uploads_and_skips_busy_bucket(publication, tmp_path):
+    helper, body, _ = publication
+    current = Path(helper.snapshot(body)[0]["path"])
+    runtime = tmp_path / "runtime"
+    root = Path(body["root"])
+    old = root / ("a" * 64)
+    old.mkdir()
+    (old / "manifest.json").write_text("[]")
+    (old / "expires").write_text("0")
+    partial = root / str(uuid4())
+    partial.mkdir()
+    (partial / "0.data").write_bytes(b"unfinished")
+    with helper.quota_lock(root) as lock:
+        helper.fcntl.flock(lock, helper.fcntl.LOCK_EX)
+        assert helper.sweep(runtime)["busy"] == 1
+        assert old.exists() and partial.exists()
+    assert helper.sweep(runtime) == {"buckets": 1, "busy": 0, "removed": 2, "errors": 0}
+    assert current.read_bytes() == b"report"
+    assert not old.exists() and not partial.exists()
+    assert helper.sweep(runtime)["removed"] == 0
+
+
+def test_sweep_ignores_links_unknown_names_and_recent_damaged_markers(publication, tmp_path):
+    helper, body, _ = publication
+    root = Path(body["root"])
+    current = Path(helper.snapshot(body)[0]["path"]).parent
+    (current / "expires").write_text("invalid")
+    other = tmp_path / "other"
+    sentinel = other / "bucket/publications" / str(uuid4())
+    sentinel.mkdir(parents=True)
+    (root / str(uuid4())).symlink_to(sentinel, target_is_directory=True)
+    (root / "not-a-snapshot").mkdir()
+    runtime = tmp_path / "runtime"
+    (runtime / "other").symlink_to(other, target_is_directory=True)
+    assert helper.sweep(runtime)["removed"] == 0
+    os.utime(current, (0, 0))
+    assert helper.sweep(runtime)["removed"] == 1
+    assert sentinel.exists() and (root / "not-a-snapshot").exists()
+    assert not current.exists()
 
 
 def test_individual_snapshot_needs_no_cooperating_shell_lock(publication):
