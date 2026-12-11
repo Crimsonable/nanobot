@@ -11,6 +11,10 @@ RUN --mount=type=bind,source=requirements-toolchain.lock,target=/opt/build/toolc
     --mount=type=bind,source=vendor/wheels,target=/opt/build/wheels \
     pip install --no-cache-dir --no-compile --no-index --find-links=/opt/build/wheels \
       --require-hashes -r /opt/build/toolchain.lock -r /opt/build/backend.lock
+RUN --mount=type=bind,source=vendor/office-wheels,target=/opt/build/office-wheels \
+    cd /opt/build/office-wheels && sha256sum --check SHA256SUMS \
+    && cut -d ' ' -f 3- SHA256SUMS | xargs pip install --no-cache-dir --no-compile --no-index --no-deps \
+    && python -m pip check
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/toolchain/browsers
 RUN python -m playwright install --with-deps chromium \
     && apt-get clean \

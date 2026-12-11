@@ -18,6 +18,13 @@ tar xzf vendor/opencode.tar.gz -C vendor
 chmod 0555 vendor/opencode
 python3 -m pip download --require-hashes --only-binary=:all: --find-links vendor -r requirements-backend.lock -d vendor/wheels
 python3 -m pip download --require-hashes --only-binary=:all: -r requirements-toolchain.lock -d vendor/wheels
+# Some python-office dependencies publish only source distributions.
+office_wheels=$(mktemp -d vendor/office-wheels.XXXXXX)
+python3 -m pip wheel --require-hashes --no-deps -r requirements-office.lock -w "$office_wheels"
+(cd "$office_wheels" && sha256sum ./*.whl > SHA256SUMS)
+mkdir -p vendor/office-wheels
+cp "$office_wheels"/*.whl "$office_wheels/SHA256SUMS" vendor/office-wheels/
+rm -r -- "$office_wheels"
 (
   cd opencode_plugin
   npm ci
