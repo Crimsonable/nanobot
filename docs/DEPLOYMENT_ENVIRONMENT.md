@@ -180,7 +180,7 @@ cp k8s/backend_nfs/asset-sync.yaml /tmp/opencode-asset-sync.yaml
 | --- | --- |
 | `frontends.json` | `frontend_id` 与目录/API 路径一致；删除不使用的示例 frontend |
 | `control.bucket_pool` | namespace、image、各 PVC、node_selector、engine_host_path 与所选环境一致 |
-| `frontends[].channel` | QXT / 飞书等实际渠道凭据 |
+| `frontends[].channel` | QXT 渠道凭据 |
 | `frontends[].asset_sync` | 接收同步的 frontend 设为布尔值 `true`，首次部署至少启用一个；样板默认 false，必须调整 |
 | `frontends[].send_msg_url` | 业务方实际提供的异步回调地址 |
 | `frontends[].attachment_storage` | MinIO endpoint、access_key、secret_key、bucket、public_base_url |
@@ -202,11 +202,6 @@ cp k8s/backend_nfs/asset-sync.yaml /tmp/opencode-asset-sync.yaml
 
 ### 同步凭据
 
-平台地址和访问令牌均明文保存在 [config/asset-sync.env](../config/asset-sync.env)：
+资产平台地址为 `http://192.168.199.174:30011`。部署配置中的 `ZHICHENG_TOKEN` 只列变量名，kubectl 从部署进程的环境读取令牌。[部署配置](../config/asset-sync.env)
 
-| 配置项 | 内容 |
-| --- | --- |
-| `ZHICHENG_DOMAIN` | `http://192.168.199.174:20011` |
-| `ZHICHENG_TOKEN` | 同一配置文件中已填写的平台访问令牌 |
-
-创建 namespace 后，在仓库根目录按[同步操作](DEPLOYMENT_OPERATIONS.md#6-手动与定时同步)将该文件的两个字段一起写入 Secret `zhicheng-asset-sync`；定时和手动同步共用这份配置。
+首次部署或轮换令牌时，在目标 namespace 写入 Secret `zhicheng-asset-sync`。手动和定时同步均从该 Secret 加载平台地址和令牌。[同步操作](DEPLOYMENT_OPERATIONS.md#6-手动与定时同步)

@@ -1,0 +1,63 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: publication-cleanup
+  namespace: opencode-sv-formal
+spec:
+  schedule: "*/5 * * * *"
+  timeZone: Asia/Shanghai
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 180
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 120
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app: publication-cleanup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          nodeSelector:
+            opencode-sv-formal: "true"
+          securityContext:
+            # Match the UID of the adapter's private snapshot directories.
+            runAsUser: 0
+            runAsGroup: 0
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: cleanup
+            image: agent-container-up:opencode-2.3.2
+            imagePullPolicy: IfNotPresent
+            workingDir: /mnt/plugin
+            command: ["python", "-I", "-B", "/mnt/plugin/snapshot.py", "--sweep", "/runtime"]
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: ["ALL"]
+            resources:
+              requests: {cpu: 10m, memory: 32Mi}
+              limits: {cpu: 250m, memory: 128Mi}
+            volumeMounts:
+            - name: plugin
+              mountPath: /mnt/plugin
+              subPath: opencode_plugin
+              readOnly: true
+            - name: state
+              mountPath: /runtime
+              subPath: runtime
+          volumes:
+          - name: plugin
+            persistentVolumeClaim:
+              claimName: opencode-formal-source-pvc
+              readOnly: true
+          - name: state
+            persistentVolumeClaim:
+              claimName: opencode-formal-state-pvc

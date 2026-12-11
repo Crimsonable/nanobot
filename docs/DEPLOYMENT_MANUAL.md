@@ -38,6 +38,8 @@
 | OpenCode 二进制 | 按[安装命令](DEPLOYMENT_IMAGES.md#4-安装源码程序和配置)使用 `.new` + rename 替换，再重启桶 |
 | asset-sync 代码 | 更新 source/asset_sync，下一次 Job 加载；SDK/依赖变化时重建 Gateway/CU 共用镜像 |
 
+更新或回滚单节点 `opencode-sv` 的 `common/frontends.json` 时，在存储机上将同目录的待发布文件设为 `10001:10001`、`0600`，以同步任务的身份执行 `setpriv --reuid=10001 --regid=10001 --clear-groups python3 -m json.tool "$staged" >/dev/null`，成功后再原子替换。root 创建的临时文件即使复制了原文件的权限位，也可能仍归 root，导致下一次资产同步无法读取。
+
 更新已有 bucket：在装有项目 Python 依赖和 kubectl 的管理环境，从新版源码根目录执行。`ACTUAL_CONFIG` 使用实际总表，存放在受限位置。
 
 ```bash

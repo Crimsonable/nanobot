@@ -9,6 +9,28 @@ from container_up.bucket_manager import BucketManager
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_publication_cleanup_uses_only_runtime_and_read_only_plugin_from_its_namespace():
+    for name in ("opencode", "backend_nfs"):
+        manifests = ROOT / "k8s" / name
+        backend = next(item for item in yaml.safe_load_all((manifests / "backend.yaml").read_text(
+            encoding="utf-8")) if item["kind"] == "Deployment" and item["metadata"]["name"] == "container-up")
+        job = yaml.safe_load((manifests / "publication-cleanup.yaml").read_text(encoding="utf-8"))
+        assert job["kind"] == "CronJob" and job["metadata"]["namespace"] == backend["metadata"]["namespace"]
+        spec = job["spec"]
+        assert spec["schedule"] == "*/5 * * * *" and spec["concurrencyPolicy"] == "Forbid"
+        pod = spec["jobTemplate"]["spec"]["template"]["spec"]
+        server = backend["spec"]["template"]["spec"]
+        assert pod["nodeSelector"] == server["nodeSelector"]
+        assert not pod["automountServiceAccountToken"]
+        claims = {v["persistentVolumeClaim"]["claimName"] for v in server["volumes"]
+                  if v["name"] in {"source", "data"}}
+        assert {v["persistentVolumeClaim"]["claimName"] for v in pod["volumes"]} == claims
+        container, = pod["containers"]
+        assert container["command"][-2:] == ["--sweep", "/runtime"]
+        assert {(v["subPath"], v.get("readOnly", False)) for v in container["volumeMounts"]} == {
+            ("runtime", False), ("opencode_plugin", True)}
+
+
 def test_shared_instructions_use_the_bucket_container_mount():
     config = load_frontends(ROOT / "config/opencode/frontends.json").frontend("web-test")
     native = json.loads(

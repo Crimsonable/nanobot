@@ -26,5 +26,6 @@
 | `backend.yaml` | RBAC、Gateway/CU Deployment、内部 CU Service 和外部 Gateway Service |
 | `frontends.json.sample` | 总表样板，填写实际凭据后放到 `common/frontends.json` |
 | `asset-sync.yaml` | 必需的 Skill/MCP 同步 CronJob；首次验证后启用，每天 03:00 Asia/Shanghai |
+| `publication-cleanup.yaml` | 每 5 分钟扫描一次异常残留的附件快照，覆盖已缩容的桶 |
 
 单节点示例使用 [opencode](../opencode/README.md)，不要混用两套清单。

@@ -15,6 +15,7 @@
 | --- | --- |
 | `storage.yaml` | namespace、local/NFS PV、四个 PVC；首次绑定前选存储 |
 | `backend.yaml` | RBAC、Gateway/CU Deployment、两个 Service |
+| `publication-cleanup.yaml` | 每 5 分钟扫描一次异常残留的附件快照，覆盖已缩容的桶 |
 | `engineering-scene-mcp.yaml` | 可选工程场景 MCP，NodePort 30087 |
 | `hazard-expert-mcp.yaml` | 可选隐患分析入口，NodePort 30088 |
 

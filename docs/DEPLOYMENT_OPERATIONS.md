@@ -43,8 +43,11 @@ export GATEWAY_URL="http://${NODE_IP}:30081"
 | OpenCode bucket | 必需，自动创建 | CU 收到请求后创建 `opencode-bucket-*`；入口运行 Adapter，Adapter 启动 Agent 子进程 | Pod IP 的 **4096** | 无 |
 | 模型服务 | 必需，外部提供 | 在 frontend 的 `opencode-server.json` 配置地址与凭据 | 按模型地址 | 本项目不部署 |
 | asset-sync | **必需，Skill / MCP 同步** | 复用 `agent-container-up` 镜像，CronJob / Job 执行 `python -m asset_sync` | 无 | 无 |
+| publication-cleanup | 附件快照残留清理 | 每 5 分钟运行一次，包含已缩容的桶 | 无 | 无 |
 
 Gateway 与 CU 共用一个 Pod，固定 **1 副本**；asset-sync 在独立 Job 中复用相同镜像，并只读挂载 source。首次启动没有 bucket 正常；`agent_backend` 是共享库，`opencode_plugin` 在桶内加载，都不用单独启动。
+
+业务 bucket 的自动回收以原生 OpenCode 状态为准。`pending_requests > 0` 不等于正在执行；应同时核对 Adapter `busy`、原生 active/inbox/job 与 CU 桶记录的 `native_idle_since`。有待消费 inbox 的实例仍保持运行；回收只将 Deployment 缩到 0，保留状态卷和工作区。`instance_idle_ttl_seconds: 0` 禁用自动回收。日志 `bucket retired after native idle` 表示完成一次原生空闲回收。
 
 ## 3. 启动命令
 
@@ -60,6 +63,9 @@ Gateway 与 CU 共用一个 Pod，固定 **1 副本**；asset-sync 在独立 Job
 | 6 | 检查入口 | `curl -fsS "$GATEWAY_URL/health/ready"` | HTTP 200 |
 | 7 | 部署并验证 asset-sync | 执行[第 6 节](#6-手动与定时同步)的 Secret、CronJob 和首次手动同步命令 | 首次同步 Job 为 Complete |
 | 8 | 开启定时同步 | `kubectl -n "$NS" patch cronjob asset-sync --type=merge -p '{"spec":{"suspend":false}}'` | `kubectl -n "$NS" get cronjob asset-sync` 显示 SUSPEND=False |
+| 9 | 部署附件快照清理 | `kubectl -n "$NS" apply -f "$MANIFEST_DIR/publication-cleanup.yaml"` | `kubectl -n "$NS" get cronjob publication-cleanup` 显示 SUSPEND=False |
+
+清理任务使用与 `container-up` 相同的镜像版本，发布时同步更新标签。先安装支持 `--sweep` 的快照脚本，再部署任务。任务只挂载只读插件目录和本环境状态卷的 `runtime` 子目录，无需运行中的桶。通过 `kubectl -n "$NS" logs -l app=publication-cleanup --tail=5` 查看扫描桶数、跳过的繁忙桶、删除目录数和错误数。回退至不支持清理的旧脚本前先暂停该 CronJob。
 
 asset-sync 是部署验收的必需项。清单初始暂停仅用于先验证同步，验证成功后开启每天定时运行。
 
@@ -95,8 +101,17 @@ Pod Ready 只验证服务就绪；模型调用、会话和附件需做[业务验
 前提：已导入包含智诚 SDK 的共享主服务镜像、source 中包含 asset_sync，目标 frontend 设置 `"asset_sync": true`，至少启用一个接收同步的 frontend。首次部署必须完成以下步骤；日常手动触发从 `JOB=` 开始执行即可。凭据文件内容见[环境准备](DEPLOYMENT_ENVIRONMENT.md#同步凭据)。
 
 ```bash
-kubectl -n "$NS" create secret generic zhicheng-asset-sync \
-  --from-env-file=config/asset-sync.env --dry-run=client -o yaml | kubectl apply -f -
+(
+  set -e -o pipefail
+  if [[ -z ${ZHICHENG_TOKEN:-} ]]; then
+    read -rsp '请输入智诚平台访问令牌 ' ZHICHENG_TOKEN
+    printf '\n'
+  fi
+  : "${ZHICHENG_TOKEN:?需要智诚平台访问令牌}"
+  export ZHICHENG_TOKEN
+  kubectl -n "$NS" create secret generic zhicheng-asset-sync \
+    --from-env-file=config/asset-sync.env --dry-run=client -o yaml | kubectl apply -f -
+) || exit 1
 kubectl apply -f "$ASSET_SYNC_MANIFEST"
 JOB="asset-sync-manual-$(date +%Y%m%d%H%M%S)"
 kubectl -n "$NS" create job --from=cronjob/asset-sync "$JOB"
@@ -130,13 +145,15 @@ Pod 尚未启动时稍后重试日志命令；Job 失败查看日志及事件。
 | 重启某个 bucket | `kubectl -n "$NS" rollout restart deployment/实际桶名` |
 | 恢复 Gateway + CU | `kubectl -n "$NS" scale deployment/container-up --replicas=1` |
 | 恢复定时同步 | `kubectl -n "$NS" patch cronjob asset-sync --type=merge -p '{"spec":{"suspend":false}}'` |
+| 恢复快照清理 | `kubectl -n "$NS" patch cronjob publication-cleanup --type=merge -p '{"spec":{"suspend":false}}'` |
 
 保留数据停服：先暂停 CronJob 并确认已有 Job 结束，再停 CU，最后停 bucket。
 
 ```bash
 kubectl -n "$NS" patch cronjob asset-sync --type=merge -p '{"spec":{"suspend":true}}'
+kubectl -n "$NS" patch cronjob publication-cleanup --type=merge -p '{"spec":{"suspend":true}}'
 kubectl -n "$NS" get jobs
-# 确认同步 Job 已结束后继续
+# 确认同步和清理 Job 均已结束后继续
 kubectl -n "$NS" scale deployment/container-up --replicas=0
 kubectl -n "$NS" wait --for=delete pod -l app=container-up --timeout=180s
 for d in $(kubectl -n "$NS" get deployment -l app=opencode-bucket -o name); do
