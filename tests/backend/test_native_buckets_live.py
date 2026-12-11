@@ -122,6 +122,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
         state_root=tmp_path / "native",
         permissions_file=permissions,
         gateway_url=f"http://127.0.0.1:{gw_port}",
+        control_url=f"http://127.0.0.1:{cu_port}",
         adapter={"port": port(), "context_root": tmp_path / "context", "driver_options": {
             "binary": os.environ["OPENCODE_TEST_BINARY"],
             "port": port(),
@@ -161,7 +162,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             digest([row["frontend_id"], row["request_id"], attachment_id]),
             {"request_id": row["request_id"], "attachment": value.model_dump()},
         )
-        return value
+        return value.model_dump(mode="json")
 
     gw.state.service.artifacts.upload = upload
     model = FastAPI()
@@ -291,7 +292,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             ) as http,
         ):
 
-            async def submit(request_id, text, user="alice", chat="chat", sync=True):
+            async def submit(request_id, text, user="alice", chat="chat", sync=True, **fields):
                 response = await http.post(
                     "/inbound-sync/web" if sync else "/inbound/web",
                     json={
@@ -299,18 +300,22 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
                         "user_id": user,
                         "chat_id": chat,
                         "content": text,
+                        **fields,
                     },
                 )
                 assert response.status_code == 200, response.text
                 return response.json()
 
-            report = await submit("report", "REPORT")
+            project = config.workspace_root / "web/alice" / "projects" / "inspection"
+            project.mkdir(parents=True)
+            report = await submit("report", "REPORT", project_path="projects/inspection")
             assert report["status"] == "completed", report
             assert report["session_title"] == "Generated integration title", report
             assert uploaded == [b"report"]
+            assert (project / "report.txt").read_bytes() == b"report"
             assert len(report["attachments"]) == 1
             count = len(calls)
-            assert (await submit("report", "REPORT"))["content"] == report["content"]
+            assert (await submit("report", "REPORT", project_path=str(project)))["content"] == report["content"]
             assert len(calls) == count
             one, two = await asyncio.gather(submit("first", "FIRST"), submit("second", "SECOND"))
             assert one["status"] == two["status"] == "completed", (one, two)
@@ -348,10 +353,10 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             children = await native.children(sid)
             assert len(children) == 1
             child_id = children[0]["id"]
-            assert (config.workspace_root / "web/alice/child.txt").read_text() == "child"
+            assert (project / "child.txt").read_text() == "child"
             again = await submit("delegate-again", "DELEGATE AGAIN")
             assert again["status"] == "completed", again
-            assert (config.workspace_root / "web/alice/child.txt").read_text() == "childchild"
+            assert (project / "child.txt").read_text() == "childchild"
             child_inputs = [m for m in await messages(native.http, child_id) if m["type"] == "user"]
             assert [m["metadata"]["managed"]["request_id"] for m in child_inputs] == [
                 "delegate",

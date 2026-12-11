@@ -41,7 +41,6 @@ async def finish(service, row):
     native.answer(row)
     await native.service.poll(row["request_id"])
     service.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
-    service.pool.release(Submit.model_validate(row["submit"]).session_key)
 
 
 @pytest.mark.asyncio
@@ -153,7 +152,8 @@ async def test_user_bucket_survives_idle_restart_and_missing_deployment(service,
     row = await send(service, "old")
     await finish(service, row)
     bid = row["bucket_id"]
-    service.db.put("bucket", bid, {**service.db.get("bucket", bid), "last_active_at": time.time() - 20})
+    service.db.put("bucket", bid, {**service.db.get("bucket", bid), "last_active_at": time.time() - 20,
+                                  "native_idle_since": time.time() - 20})
     await service.pool.sweep()
     assert service.pool.manager.scaled == [(bid, 0)]
     service.db.close()

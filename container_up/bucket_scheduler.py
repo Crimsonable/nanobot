@@ -5,7 +5,8 @@ import asyncio
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager, contextmanager
 from uuid import uuid4
 
@@ -18,7 +19,8 @@ from agent_backend.config import (
     individual_bucket_id,
 )
 from agent_backend.journal import Journal
-from agent_backend.models import Identity, Submit, session_key
+from agent_backend.logging_config import request_stage
+from agent_backend.models import Identity, request_session_key, session_key
 from agent_backend.adapter_client import AdapterClient
 from agent_backend.session_history import SessionBusyError
 from agent_backend.workspaces import workspace_path
@@ -29,11 +31,12 @@ log = logging.getLogger(__name__)
 
 
 class BucketScheduler:
-    def __init__(self, config: ControlConfig, db: Journal, interrupt_requests: Callable[[str], None]):
+    def __init__(self, config: ControlConfig, db: Journal, interrupt_requests: Callable[[str], None], collect_results=None):
         self.config = config
         self.db = db
         self.clients: dict[str, tuple[dict, AdapterClient]] = {}
         self.interrupt_requests = interrupt_requests
+        self.collect_results = collect_results
         self.manager = BucketManager(config, db)
         self.start_locks: dict[str, asyncio.Lock] = {}
         self.pins: dict[str, int] = {}
@@ -52,9 +55,9 @@ class BucketScheduler:
         self.check_owner(bucket, identity)
         return bucket["behavior"] == self.config.bucket_for(identity.frontend_id).behavior
 
-    def connected(self, bucket_id: str) -> bool:
-        bucket = self.db.get("bucket", bucket_id)
-        return bool(bucket and bucket.get("adapter") and bucket["status"] == "running")
+    def connected_buckets(self) -> list[str]:
+        return [bucket["bucket_id"] for bucket in self.db.records("bucket")
+                if bucket.get("adapter") and bucket["status"] == "running"]
 
     async def client(self, bucket_id: str) -> AdapterClient:
         endpoint = self.db.get("bucket", bucket_id).get("adapter")
@@ -83,7 +86,13 @@ class BucketScheduler:
     def busy(self, bucket_id: str) -> bool:
         return bool(self.pins.get(bucket_id) or any(
             bucket_id in (m["source"], m["target"]) for m in self.db.records("migration")) or any(
-            r["bucket_id"] == bucket_id and not r.get("result") for r in self.db.records("request")))
+            r["bucket_id"] == bucket_id for r in self.db.pending_requests()))
+
+    def protected(self, bucket_id: str) -> bool:
+        """Protect placement, migration and the handoff; native execution owns all later work."""
+        return bool(self.pins.get(bucket_id) or any(
+            bucket_id in (m["source"], m["target"]) for m in self.db.records("migration")) or any(
+            r["bucket_id"] == bucket_id and not r.get("admitted") for r in self.db.pending_requests()))
 
     @contextmanager
     def hold(self, bucket_id: str):
@@ -94,28 +103,66 @@ class BucketScheduler:
         finally:
             self.pins[bucket_id] -= 1
 
-    def touch(self, bucket_id: str):
+    def touch(self, bucket_id: str, *, reset_idle=True):
         bucket = self.db.get("bucket", bucket_id)
         if bucket:
+            if reset_idle:
+                bucket.pop("native_idle_since", None)
             self.db.put("bucket", bucket_id, {**bucket, "last_active_at": time.time()})
 
     def release(self, key: str) -> None:
-        if self.reservations.get(key):
+        self.release_unused_bindings((key,))
+
+    def release_unused_bindings(self, keys: Iterable[str]) -> None:
+        unused = {
+            key for key in keys
+            if not self.reservations.get(key) and not self.db.get("migration", key)
+        }
+        if not unused:
             return
-        if self.db.get("migration", key):
-            return
-        if any(not row.get("result") and
-               Submit.model_validate(row["submit"]).session_key == key
-               for row in self.db.records("request")):
-            return
-        self.db.delete("binding", key)
+        for row in self.db.pending_requests():
+            unused.discard(request_session_key(row))
+            if not unused:
+                return
+        for key in unused:
+            if binding := self.db.get("binding", key):
+                self.db.delete("binding", key)
+                self.touch(binding["bucket_id"], reset_idle=False)
+
+    def _pool_target(self, frontend_id: str, key: str) -> str | None:
+        load = Counter(b["bucket_id"] for b in self.db.records("binding"))
+        capacity = self.config.bucket_pool.max_sessions_per_bucket
+        # A dormant original bucket can wake in place, preserving session history.
+        if catalog := self.db.get("session", key):
+            previous = self.db.get("bucket", catalog["bucket_id"])
+            if (previous and previous["frontend_id"] == frontend_id and previous["behavior"] == "pool"
+                    and previous["status"] in {"creating", "running", "idle", "draining"}
+                    and load[previous["bucket_id"]] < capacity):
+                return previous["bucket_id"]
+
+        candidates = (
+            b for b in self.db.records("bucket")
+            if b["frontend_id"] == frontend_id and b["behavior"] == "pool"
+            and (b["status"] == "creating" or (b["status"] == "running" and b.get("adapter")))
+            and load[b["bucket_id"]] < capacity
+        )
+        ttl = self.config.frontend_idle_ttl_seconds.get(frontend_id, 0)
+        now = time.time()
+
+        def priority(bucket):
+            occupied = load[bucket["bucket_id"]]
+            waiting = ttl > 0 and occupied == 0
+            remaining = max(0, bucket.get("native_idle_since", bucket["last_active_at"]) + ttl - now) if waiting else 0
+            return waiting, -remaining, bucket["status"] != "running", occupied
+
+        bucket = min(candidates, default=None, key=priority)
+        return bucket["bucket_id"] if bucket else None
 
     def reserve(self, identity: Identity, chat_id: str, preferred_bucket: str | None = None) -> dict:
         """Commit the binding and capacity reservation together on the CU loop."""
         key = session_key(identity, chat_id)
         with self.db.transaction():
-            for binding in self.db.records("binding"):
-                self.release(binding["session_key"])
+            self.release_unused_bindings(b["session_key"] for b in self.db.records("binding"))
             movement = self.db.get("migration", key)
             existing = self.db.get("binding", key)
             if existing:
@@ -129,37 +176,20 @@ class BucketScheduler:
             runtime = self.config.bucket_for(identity.frontend_id)
             register_workspace(self.config, self.db, identity)
             workspace = str(workspace_path(runtime.workspace_root, identity))
-            candidates = []
-            if runtime.behavior == "pool":
-                candidates = [b for b in self.db.records("bucket") if b["behavior"] == "pool"
-                              and b["status"] in {"creating", "running"}
-                              and (b["status"] == "creating" or self.connected(b["bucket_id"]))
-                              and b["frontend_id"] == identity.frontend_id
-                              and len(self.bindings(b["bucket_id"])) < self.config.bucket_pool.max_sessions_per_bucket]
             preferred_bucket = movement["target"] if movement else preferred_bucket
             if runtime.behavior == "individual" and not movement:
                 preferred_bucket = individual_bucket_id(identity)
                 if not self.db.get("bucket", preferred_bucket):
                     self.db.put("bucket", preferred_bucket, self.new_bucket(preferred_bucket, identity, runtime.behavior))
-            if not preferred_bucket and (catalog := self.db.get("session", key)):
-                previous = self.db.get("bucket", catalog["bucket_id"])
-                # History affinity precedes load balancing. A dormant bucket can
-                # wake in place; an interrupted transfer must keep its recorded target.
-                if (previous and previous["frontend_id"] == identity.frontend_id
-                        and previous["behavior"] == "pool"
-                        and previous["status"] in {"creating", "running", "idle", "draining"}
-                        and len(self.bindings(previous["bucket_id"])) < self.config.bucket_pool.max_sessions_per_bucket):
-                    preferred_bucket = previous["bucket_id"]
+            if not preferred_bucket:
+                preferred_bucket = self._pool_target(identity.frontend_id, key)
             if preferred_bucket:
                 bucket = self.db.get("bucket", preferred_bucket)
-                if not bucket or bucket["frontend_id"] != identity.frontend_id:
+                if not bucket:
                     raise PermissionError("session bucket frontend mismatch")
                 self.check_owner(bucket, identity)
-                if not movement and not self.matches_mode(bucket, identity):
+                if not movement and bucket["behavior"] != runtime.behavior:
                     raise PermissionError("bucket does not match frontend routing mode")
-            elif candidates:
-                bucket = min(candidates, key=lambda b: (not self.connected(b["bucket_id"]),
-                                                        len(self.bindings(b["bucket_id"]))))
             else:
                 prefix = bucket_name_prefix(self.config.bucket_pool.name_prefix, identity.frontend_id)
                 bucket_id = f"{prefix}-{uuid4().hex[:BUCKET_SUFFIX_LENGTH]}"
@@ -193,7 +223,9 @@ class BucketScheduler:
                     raise BucketMissingError(bucket_id)
                 bucket = {**self.db.get("bucket", bucket_id), "status": "creating"}
                 self.db.put("bucket", bucket_id, bucket)
-            if bucket["status"] != "running" or not bucket.get("adapter"):
+            needs_start = bucket["status"] != "running" or not bucket.get("adapter")
+            if needs_start:
+                self.touch(bucket_id)
                 await self.manager.ensure(bucket_id, bucket["frontend_id"], bucket["password"],
                                           allow_create=bucket["status"] == "creating")
             while True:
@@ -207,6 +239,7 @@ class BucketScheduler:
                         pass
                 await asyncio.sleep(0.5)
             self.db.put("bucket", bucket_id, {**self.db.get("bucket", bucket_id), "status": "running"})
+            return "cold" if needs_start else "warm"
 
     async def missing(self, bucket_id: str):
         bucket = self.db.get("bucket", bucket_id)
@@ -216,7 +249,8 @@ class BucketScheduler:
         self.stopped.setdefault(bucket_id, asyncio.Event()).set()
 
     @asynccontextmanager
-    async def assignment(self, identity: Identity, chat_id: str, preferred_bucket: str | None = None):
+    async def assignment(self, identity: Identity, chat_id: str, preferred_bucket: str | None = None,
+                         *, request_id: str | None = None):
         key = session_key(identity, chat_id)
         while True:
             binding = self.reserve(identity, chat_id, preferred_bucket)
@@ -226,21 +260,21 @@ class BucketScheduler:
                 try:
                     register_workspace(self.config, self.db, identity, create=True)
                     try:
-                        if (self.db.get("bucket", bucket_id)["behavior"] == "individual"
-                                or any(m["target"] == bucket_id for m in self.db.records("migration"))):
-                            await self.ready(bucket_id, recover=True)
-                        else:
-                            await self.ready(bucket_id)
+                        recover = (self.db.get("bucket", bucket_id)["behavior"] == "individual"
+                                   or any(m["target"] == bucket_id for m in self.db.records("migration")))
+                        bucket_start = await self.ready(bucket_id, recover=recover)
                     except BucketMissingError:
                         if any(m["target"] == bucket_id for m in self.db.records("migration")):
                             raise RuntimeError("migration target could not be restarted") from None
                         continue  # Retry startup. A loss after yield is handled by the submitter.
+                    if request_id:
+                        request_stage(request_id, "bucket_ready", bucket_id=bucket_id, bucket_start=bucket_start)
                     yield binding
                     return
                 finally:
                     self.reservations[key] -= 1
-                    self.release(key)
-                    self.touch(bucket_id)
+                    with self.db.transaction():
+                        self.release(key)
 
     async def sweep(self):
         for entry in self.db.records("bucket"):
@@ -253,26 +287,55 @@ class BucketScheduler:
                 continue
             if bucket["status"] == "idle":
                 continue
-            if bucket["status"] != "draining":
-                ttl = self.config.frontend_idle_ttl_seconds[bucket["frontend_id"]]
-                if ttl == 0 or time.time() - bucket["last_active_at"] < ttl:
-                    continue
-                if self.busy(bucket_id):
-                    continue
-                self.stopped.setdefault(bucket_id, asyncio.Event()).clear()
-                self.db.put("bucket", bucket_id, {**bucket, "status": "draining"})
-            # Draining is durable and excludes allocations while Kubernetes shuts down.
-            # Other buckets must remain schedulable during a slow scale operation.
-            if not await self.manager.exists(bucket_id, bucket["frontend_id"]):
+            ttl = self.config.frontend_idle_ttl_seconds.get(bucket["frontend_id"], 0)
+            if bucket["status"] != "draining" and (ttl == 0 or bucket["status"] != "running"):
+                continue
+            if bucket["status"] != "draining" and self.protected(bucket_id):
+                self.touch(bucket_id)
+                continue
+            replicas = await self.manager.desired_replicas(bucket_id, bucket["frontend_id"])
+            if replicas is None:
                 await self.missing(bucket_id)
                 continue
-            client = await self.client(bucket_id)
-            if (await client.status())["busy"]:
-                continue
-            await self.manager.scale(bucket_id, 0)
+            if replicas:
+                # Discover the current Pod directly. ready() waits for this drain to finish.
+                endpoint = await self.manager.endpoint(bucket_id, bucket["frontend_id"], bucket["password"])
+                if not endpoint:
+                    continue
+                if endpoint != bucket.get("adapter"):
+                    self.db.put("bucket", bucket_id, {**self.db.get("bucket", bucket_id), "adapter": endpoint})
+                client = await self.client(bucket_id)
+                busy = (await client.status())["busy"]
+                bucket = self.db.get("bucket", bucket_id)
+                if busy or self.protected(bucket_id):
+                    self.touch(bucket_id)
+                    if bucket["status"] == "draining":
+                        self.db.put("bucket", bucket_id, {**self.db.get("bucket", bucket_id), "status": "running"})
+                        self.stopped.setdefault(bucket_id, asyncio.Event()).set()
+                    continue
+                if bucket["status"] != "draining":
+                    now = time.time()
+                    if "native_idle_since" not in bucket:
+                        self.db.put("bucket", bucket_id, {**bucket, "native_idle_since": now})
+                        continue
+                    if now - bucket["native_idle_since"] < ttl:
+                        continue
+                    # Gate new placement before the final native state check.
+                    self.stopped.setdefault(bucket_id, asyncio.Event()).clear()
+                    self.db.put("bucket", bucket_id, {**bucket, "status": "draining"})
+                    if (await client.status())["busy"] or self.protected(bucket_id):
+                        self.touch(bucket_id)
+                        self.db.put("bucket", bucket_id, {**self.db.get("bucket", bucket_id), "status": "running"})
+                        self.stopped[bucket_id].set()
+                        continue
+                if self.collect_results:
+                    await self.collect_results(bucket_id)
+                await self.manager.scale(bucket_id, 0)
+            else:
+                await self.manager.wait_stopped(bucket_id)
             bucket = self.db.get("bucket", bucket_id)
-            if bucket["status"] == "draining":
-                self.db.put("bucket", bucket_id, {**bucket, "status": "idle"})
+            self.db.put("bucket", bucket_id, {**bucket, "status": "idle"})
+            log.info("bucket retired after native idle bucket_id=%s", bucket_id)
             self.stopped.setdefault(bucket_id, asyncio.Event()).set()
 
     async def run(self):

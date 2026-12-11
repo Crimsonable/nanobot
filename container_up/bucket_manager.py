@@ -200,14 +200,18 @@ class BucketManager:
                 "generation": pod["metadata"]["uid"]}
 
     async def exists(self, bucket_id: str, frontend_id: str) -> bool:
+        return await self.desired_replicas(bucket_id, frontend_id) is not None
+
+    async def desired_replicas(self, bucket_id: str, frontend_id: str) -> int | None:
         path = f"/apis/apps/v1/namespaces/{self.pool.namespace}/deployments/{bucket_id}"
         response = await self.request("GET", path)
         if response.status_code == 404:
-            return False
+            return None
         response.raise_for_status()
-        metadata = response.json()["metadata"]
+        deployment = response.json()
+        metadata = deployment["metadata"]
         self.check_ownership(metadata, self.runtime(bucket_id, frontend_id))
-        return not metadata.get("deletionTimestamp")
+        return None if metadata.get("deletionTimestamp") else deployment["spec"]["replicas"]
 
     async def wait_stopped(self, bucket_id: str) -> None:
         async with asyncio.timeout(self.pool.ready_timeout_seconds):

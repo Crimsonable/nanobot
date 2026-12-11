@@ -1,6 +1,7 @@
 """Business session catalog and opaque transfers through the Agent protocol."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -9,45 +10,54 @@ import httpx
 
 from agent_backend.config import ControlConfig
 from agent_backend.journal import Journal
-from agent_backend.models import ExecutionStatus, Submit, uid
-from agent_backend.session_history import SessionBusyError
+from agent_backend.models import BUCKET_INTERRUPTED, ExecutionStatus, Submit, request_session_key, uid
 from agent_backend.protocol import SessionArchive
-
+from agent_backend.session_history import SessionBusyError
+from agent_backend.workspace_access import check_project_directory
+from agent_backend.workspace_models import WorkspaceError
 
 
 class SessionManager:
     def __init__(self, config: ControlConfig, db: Journal, pool):
         self.config, self.db, self.pool = config, db, pool
 
-    def record(self, submit: Submit, bucket_id: str, session_id: str, *, provisioned=True) -> None:
-        self.db.put("session", submit.session_key, {"identity": submit.identity.model_dump(),
-            "chat_id": submit.chat_id, "session_id": session_id, "bucket_id": bucket_id, "provisioned": provisioned})
-
     def finish(self, row: dict, result: ExecutionStatus) -> str:
         self.db.put("request", result.request_id, {**row, "status": result.status,
                     "result": result.model_dump(mode="json")})
-        return Submit.model_validate(row["submit"]).session_key
+        return request_session_key(row)
 
     def interrupt_requests(self, bucket_id: str) -> set[str]:
         released = set()
-        for row in self.db.records("request"):
-            if row["bucket_id"] == bucket_id and not row.get("result"):
+        for row in self.db.pending_requests():
+            if row["bucket_id"] == bucket_id:
                 released.add(self.finish(row, ExecutionStatus(request_id=row["request_id"],
-                    status="failed", error="BUCKET_MISSING_EXECUTION_INTERRUPTED")))
+                    status="failed", error=BUCKET_INTERRUPTED)))
         return released
 
-    async def prepare(self, submit: Submit, target_bucket: str, workspace: Path) -> str:
+    async def prepare(self, submit: Submit, target_bucket: str, workspace: Path,
+                      project_path: str | None = None) -> str:
         catalog = self.db.get("session", submit.session_key)
         existing = catalog is not None
-        if catalog is None:
+        if existing:
+            if catalog["identity"] != submit.identity.model_dump() or catalog["chat_id"] != submit.chat_id:
+                raise PermissionError("session catalog ownership mismatch")
+            if project_path is not None and project_path != (catalog.get("project_path") or ""):
+                raise WorkspaceError("PROJECT_CONFLICT", "chat_id is bound to another project directory", 409)
+            if project_path is None:
+                project_path = catalog.get("project_path")
+        if project_path is not None:
+            runtime = self.config.bucket_for(submit.identity.frontend_id)
+            await asyncio.to_thread(check_project_directory, runtime, submit.identity, workspace, project_path)
+            workspace = workspace / project_path
+        if not existing:
             # Persist the ID before HTTP creation. A lost reply cannot orphan another session.
-            self.record(submit, target_bucket, uid("ses_"), provisioned=False)
-            catalog = self.db.get("session", submit.session_key)
-        if catalog["identity"] != submit.identity.model_dump() or catalog["chat_id"] != submit.chat_id:
-            raise PermissionError("session catalog ownership mismatch")
+            catalog = {"identity": submit.identity.model_dump(), "chat_id": submit.chat_id,
+                       "session_id": uid("ses_"), "bucket_id": target_bucket, "provisioned": False}
+            if project_path is not None:
+                catalog["project_path"] = project_path
+            self.db.put("session", submit.session_key, catalog)
         session_id, source_bucket = catalog["session_id"], catalog["bucket_id"]
-        owner = {**submit.identity.model_dump(), "identity_id": submit.identity.identity_id,
-                 "chat_id": submit.chat_id}
+        owner = submit.session_owner
         movement = self.db.get("migration", submit.session_key)
         if existing and not movement:
             if source_bucket != target_bucket:
@@ -60,17 +70,19 @@ class SessionManager:
                     raise
                 if catalog["provisioned"]:
                     raise RuntimeError("persisted session history is missing") from exc
-                self.record(submit, target_bucket, session_id, provisioned=False)
-                catalog = self.db.get("session", submit.session_key)
+                catalog = {**catalog, "bucket_id": target_bucket}
+                self.db.put("session", submit.session_key, catalog)
                 source_bucket = target_bucket
             else:
                 if info["owner"] != owner:
                     raise PermissionError("session owner mismatch")
+                if Path(info["workspace"]) != workspace:
+                    raise PermissionError("session project directory mismatch")
         if source_bucket != target_bucket or movement:
             await self.transfer(submit, catalog, target_bucket, workspace, movement)
         client = await self.pool.client(target_bucket)
         await client.create_session(session_id, workspace, owner)
-        self.record(submit, target_bucket, session_id)
+        self.db.put("session", submit.session_key, {**catalog, "bucket_id": target_bucket, "provisioned": True})
         return session_id
 
     async def transfer(self, submit, catalog, target_bucket, workspace, movement):
@@ -88,8 +100,8 @@ class SessionManager:
             await self.pool.ready(target_bucket, recover=True)
             source, target = await self.pool.client(source_bucket), await self.pool.client(target_bucket)
             if movement["step"] == "export":
-                pending = any(not r.get("result") and Submit.model_validate(r["submit"]).session_key == submit.session_key
-                              for r in self.db.records("request"))
+                pending = any(request_session_key(r) == submit.session_key
+                              for r in self.db.pending_requests())
                 if pending:
                     self.db.delete("migration", submit.session_key)
                     raise SessionBusyError(source_bucket)
@@ -110,8 +122,7 @@ class SessionManager:
                 movement = {**movement, "step": "import"}
                 self.db.put("migration", submit.session_key, movement)
             archive = SessionArchive.model_validate_json(path.read_text(encoding="utf-8")).model_dump(mode="json")
-            expected_owner = {**submit.identity.model_dump(), "identity_id": submit.identity.identity_id, "chat_id": submit.chat_id}
-            if archive["session_id"] != session_id or archive["owner"] != expected_owner:
+            if archive["session_id"] != session_id or archive["owner"] != submit.session_owner:
                 raise PermissionError("session archive ownership mismatch")
             await target.import_session(archive, workspace)
             await target.verify_session(archive, workspace)
@@ -120,6 +131,6 @@ class SessionManager:
                 self.db.put("migration", submit.session_key, {**movement, "step": "delete"})
             await source.delete_session(archive, workspace)
             with self.db.transaction():
-                self.record(submit, target_bucket, session_id)
+                self.db.put("session", submit.session_key, {**catalog, "bucket_id": target_bucket, "provisioned": True})
                 self.db.delete("migration", submit.session_key)
             path.unlink(missing_ok=True)

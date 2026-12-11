@@ -17,14 +17,17 @@ from container_up.session_manager import SessionManager
 
 
 @pytest_asyncio.fixture
-async def migration(tmp_path):
+async def migration(tmp_path, request):
     service = ControlService(
         ControlConfig(state_root=tmp_path / "cu", frontends={"web": {"provider": "web"}})
     )
     register_bucket(service, "a")
     register_bucket(service, "b")
+    project = getattr(request, "param", None)
+    if project:
+        (service.config.bucket_for("web").workspace_root / "web/alice" / project).mkdir(parents=True)
     row = await service.submit(
-        "web", Inbound(user_id="alice", chat_id="chat", request_id="old", content="old")
+        "web", Inbound(user_id="alice", chat_id="chat", request_id="old", content="old", project_path=project)
     )
     assert row["bucket_id"] == "a"
     source = await service.pool.client("a")
@@ -42,7 +45,6 @@ async def migration(tmp_path):
     await source.service.poll("old")
     service.complete(ExecutionStatus(request_id="old", status="completed"))
     submit = Submit.model_validate(row["submit"])
-    service.pool.release(submit.session_key)
     yield service, submit, source, target
     await source.close()
     await target.close()
@@ -73,11 +75,14 @@ async def fill_original_bucket(service):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("migration", [None, "项目/一"], indirect=True)
 async def test_native_tree_transfer_preserves_ids_and_verifies_before_deletion(migration):
     service, submit, source, target = migration
     original = copy.deepcopy(source.history)
+    original_directory = source.sessions[submit.session_id]["location"]["directory"]
     sid = await move(migration)
     assert target.history == original and not source.history
+    assert all(s["location"]["directory"] == original_directory for s in target.sessions.values())
     assert source.deleted == ["child", sid]
     assert service.db.get("session", submit.session_key)["bucket_id"] == "b"
     assert not service.db.records("migration")
@@ -122,7 +127,7 @@ async def test_full_original_bucket_routes_and_imports_history_before_new_input(
 @pytest.mark.asyncio
 async def test_interrupted_transfer_keeps_target_when_original_bucket_frees_up(migration):
     service, business, source, target = migration
-    blocker = await fill_original_bucket(service)
+    await fill_original_bucket(service)
     original = target.import_session
     target.import_session = AsyncMock(side_effect=httpx.ConnectError("target offline"))
     inbound = Inbound(user_id="alice", chat_id="chat", request_id="next", content="next")
@@ -130,10 +135,6 @@ async def test_interrupted_transfer_keeps_target_when_original_bucket_frees_up(m
         await service.submit("web", inbound)
     assert service.db.get("migration", business.session_key)["target"] == "b"
     service.complete(ExecutionStatus(request_id="busy", status="completed"))
-    service.db.put(
-        "request", "busy", {**service.db.get("request", "busy"), "result": {"status": "completed"}}
-    )
-    service.pool.release(Submit.model_validate(blocker["submit"]).session_key)
     assert not service.pool.bindings("a")
     target.import_session = original
     row = await service.submit("web", inbound)
@@ -144,6 +145,7 @@ async def test_interrupted_transfer_keeps_target_when_original_bucket_frees_up(m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("migration", ["项目/二"], indirect=True)
 @pytest.mark.parametrize(
     "failure", ["import_before", "import_after", "delete_before", "delete_after"]
 )

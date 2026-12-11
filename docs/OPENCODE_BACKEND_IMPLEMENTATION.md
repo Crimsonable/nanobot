@@ -12,7 +12,11 @@ CU/Gateway 使用带桶 Bearer token 的 `/v1` API；探针为 `/v1/health`。Op
 
 CU 以 frontend_id + user_id + chat_id 维护会话目录，保存原生 session ID 与当前 bucket ID。相同用户不同聊天有独立 session ID；pool 下独立占用容量，individual 下共用固定用户桶且不计算容量。文件目录仍共享该用户的 workspace。不同 frontend 不共享桶。工作目录继续是 `/mnt/env/workspaces/<frontend>/<清理后的 user_id>`，CU 检测清理后路径碰撞并拒绝不同身份共用目录。
 
-pool 路由优先使用符合当前模式的活动绑定、未完成迁移的目标、历史会话所在共享桶。原桶容量未满时继续使用，即使其他桶负载更低；原桶休眠时原地唤醒，回收中则等待停机完成再唤醒。原桶满了或已丢失，才从同 frontend 的共享桶中按运行状态和占用选择；都满了则新建桶。individual 固定路由到用户桶，不参考剩余容量。两种模式都在源桶与目标桶不同时先迁移父子会话历史并验证，再提交新输入。
+pool 路由优先使用符合当前模式的活动绑定、未完成迁移的目标、历史会话所在共享桶。原桶有容量时继续使用，休眠时原地唤醒，正在停机时等待停机完成再唤醒。
+
+新会话和需要另选桶的会话只考虑同 frontend 有容量的共享桶。CU 观测到原生引擎没有执行、inbox 输入和后台任务时，桶开始按该 frontend 的空闲 TTL 倒计时。Adapter 遗留请求数量不单独阻止计时。调度优先选择没有进入倒计时的桶，其中运行中的桶优先于创建中的桶，同状态下选占用会话数较少的桶。如果候选桶都在倒计时，先选剩余时间最长的桶，让更接近回收的桶继续空闲。TTL 为 0 时所有候选桶都按运行状态和占用排序。没有可用候选桶时创建新桶。
+
+individual 固定路由到用户桶。两种模式都在源桶与目标桶不同时先迁移父子会话历史并验证，再提交新输入。
 
 CU 通过 Adapter 创建标准 owner/workspace 会话并提交 request_id。Adapter 先持久化请求，再由 Driver 映射为原生 session 和稳定 inbox ID；未确认的提交使用相同 ID 重试。原生字段、原生队列与调用细节仅存在 Driver 中。业务 metadata 不参与身份判断。
 
@@ -26,7 +30,11 @@ Adapter 持久化原生投影 checkpoint、标准事件和最终快照，重启�
 
 pool 文件工具检查 workspace/public_roots、符号链接、硬链接和私有配置范围；config 仅供服务加载。individual 不进行逐工具文件范围检查，config 可读且以只读挂载防止修改。两种模式仍隐藏原生会话管理工具，读取本用户的 AGENTS.md，并保留工具开关与业务上下文校验。
 
-shell 继续由原生工具执行及取消。pool 插件把命令包装为 `timeout → flock → bwrap → shell`，设置私有 PID/挂载空间、清空环境、限定挂载、按策略开放网络；同会话的文件快照与 shell 共用锁。individual 不包装命令，原样保留原生 shell 的 command、workdir、timeout 和 background 参数；CU 负责请求截止取消。individual 附件快照不依赖 shell 锁，复制时校验文件元数据，发现并发修改即拒绝该次发布。没有 Python shell 执行器。
+shell 由原生工具执行及取消。pool 插件把命令包装为 `timeout → flock → bwrap → shell`，设置私有 PID/挂载空间、清空环境、限定挂载、按策略开放网络。显式传入 `background: true` 时由原生引擎管理后台任务，命令仍受硬超时和请求截止时间限制。同会话 shell 持共享锁，可在后台任务运行时继续执行其他命令。发布文件快照持独占锁，等待 shell 退出后再复制。individual 不包装命令，原样保留原生 shell 的 command、workdir、timeout 和 background 参数。CU 负责请求截止取消。individual 附件快照不依赖 shell 锁，复制时校验文件元数据，发现并发修改即拒绝该次发布。
+
+pool 模式下，启用智诚 Office MCP 且具备读取和上传权限的会话可在 Code Mode 中调用 `tools["zhicheng-office-mcp.office_upload_file"]({workspace_path:"相对路径"})`。插件按当前工作目录解析路径，复用工作区快照的文件类型、链接、大小和配额检查，在调用原工具时才编码文件。无需启动临时 HTTP 服务。原有文件名和 Base64 参数仍可使用。
+
+Office 上传工具收到完整文件参数。执行完成后，插件从 Code Mode 结果的 `metadata.toolCalls[].input` 中移除 `content_base64`。Driver 在缓存实时工具事件、读取消息历史及恢复旧检查点时也剔除此字段，保留文件名、工具状态和回执。已落库的历史事件不做批量改写。
 
 ## 桶模式与按需切换
 
@@ -73,11 +81,11 @@ individual 保留 session.tools 开关，但不使用 sandbox.enabled 隔离。�
 
 ## 回复与附件
 
-OpenCode Driver 每桶共用一条原生 `/api/event` SSE，按 Driver 保存的 session/input ID 关联业务请求；从 `/api/session/{id}/message` 分页读取持久化消息补齐断线期间的完整文本、工具结果和用量。原生 SSE 不支持本项目可用的历史事件重放，不能承诺恢复丢失的每一段 token delta。
+OpenCode Driver 每桶共用一条原生 `/api/event` SSE。会话事件唤醒相应请求，Adapter 读取该轮历史及子会话状态。重连时唤醒在途请求，从 `/api/session/{id}/message` 分页恢复持久化的文本、工具结果和用量。断线期间的逐 token 增量可能丢失。
 
-单条请求以原生 idle 及整棵会话树、inbox、后台任务清空判断完成。连续排队输入可能共用一个执行结束标记，此时下一条已消费的原生 user 消息构成上一条回复的边界。OpenCode Driver 只用当前请求根会话的最终 assistant 步骤作为正文，子会话不覆盖正文。
+单条请求优先使用原生 idle 或明确中断结果，并核对会话树执行和后台任务。缺少结束标记时以稳定的原生静止状态补齐终态，详见 [实例空闲与请求收尾](AGENT_PROTOCOL.md#实例空闲与请求收尾)。后续尚未消费的 inbox 输入不阻止上一条请求收尾，但会阻止整个实例回收。连续排队输入可能共用一个执行结束标记，此时下一条已消费的原生 user 消息构成上一条回复的边界。OpenCode Driver 只用当前请求根会话的最终 assistant 步骤作为正文，子会话不覆盖正文。
 
-Gateway 使用内存提交队列并原样代理上游 SSE，不保存请求/结果/事件，不做重放。CU 独立读取执行终态，取消 collected 确认与未收集输出占桶机制；完成后按原有空闲 TTL 回收。
+Gateway 使用内存提交队列并逐连接转发上游 SSE，Adapter 提供重放。Adapter 经 `bucket.control_url`（默认 `http://container-up:8000`）通知 CU 执行终态。CU 依据原生状态开始空闲 TTL 倒计时，回收前再次核对并补收终态。
 
 附件链路见 [附件 API](ATTACHMENT_UPLOAD_API.md)。`publish_attachment` 直接注册在原生工具目录，插件创建文件快照后调用 Adapter artifacts API，由 Adapter 鉴权并转发 Gateway。模型不能选择渠道、用户或存储凭据。
 

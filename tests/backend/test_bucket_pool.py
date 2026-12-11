@@ -1,7 +1,7 @@
 from support import message_id
 import asyncio
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -48,14 +48,13 @@ async def collected(service, row):
             adapter.answer(row)
         await adapter.service.poll(row["request_id"])
     service.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
-    row = service.db.get("request", row["request_id"])
-    service.pool.release(Submit.model_validate(row["submit"]).session_key)
 
 
 def expire(service):
     for bucket in service.db.records("bucket"):
         service.db.put(
-            "bucket", bucket["bucket_id"], {**bucket, "last_active_at": time.time() - 10}
+            "bucket", bucket["bucket_id"], {**bucket, "last_active_at": time.time() - 10,
+                                         "native_idle_since": time.time() - 10}
         )
 
 
@@ -219,6 +218,116 @@ async def test_concurrent_capacity_and_same_user_independent_chats(service):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["running", "creating"])
+async def test_new_session_uses_occupied_bucket_before_idle_countdown(service, status):
+    register_bucket(service, "active")
+    await submit(service, "alice", "first")
+    register_bucket(service, "empty")
+    service.config.frontend_idle_ttl_seconds["web"] = 60
+    service.db.put("bucket", "active", {**service.db.get("bucket", "active"), "status": status})
+
+    assert (await submit(service, "bob", "second"))["bucket_id"] == "active"
+    assert (await submit(service, "carol", "third"))["bucket_id"] == "empty"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ttl", [0, None])
+async def test_without_countdown_new_session_prefers_less_loaded_bucket(service, ttl):
+    register_bucket(service, "active")
+    await submit(service, "alice", "first")
+    register_bucket(service, "empty")
+    if ttl is None:
+        del service.config.frontend_idle_ttl_seconds["web"]
+    assert (await submit(service, "bob", "second"))["bucket_id"] == "empty"
+
+
+@pytest.mark.asyncio
+async def test_returning_session_uses_original_bucket_during_countdown(service):
+    service.config.bucket_pool.max_sessions_per_bucket = 1
+    original = await submit(service, "alice", "a")
+    active = await submit(service, "bob", "b")
+    await collected(service, original)
+    service.config.bucket_pool.max_sessions_per_bucket = 2
+    resumed = await submit(service, "alice", "a-next")
+    assert resumed["bucket_id"] == original["bucket_id"] != active["bucket_id"]
+    assert resumed["submit"]["session_id"] == original["submit"]["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_idle_countdown_starts_at_last_release_and_longest_remaining_wins(service, monkeypatch):
+    clock = Mock()
+    monkeypatch.setattr("container_up.bucket_scheduler.time", clock)
+    service.config.frontend_idle_ttl_seconds["web"] = 60
+    clock.time.return_value = 100
+    first = await submit(service, "alice", "a")
+    second = await submit(service, "bob", "b")
+    third = await submit(service, "carol", "c")
+    older, newer = first["bucket_id"], third["bucket_id"]
+    assert older == second["bucket_id"] != newer
+
+    clock.time.return_value = 200
+    await collected(service, first)
+    await service.pool.sweep()
+    assert not service.pool.manager.scaled
+    clock.time.return_value = 300
+    await collected(service, second)
+    await service.pool.sweep()
+    clock.time.return_value = 330
+    await collected(service, third)
+    await service.pool.sweep()
+    assert not service.pool.manager.scaled
+    assert service.db.get("bucket", older)["last_active_at"] == 300
+    assert service.db.get("bucket", newer)["last_active_at"] == 330
+
+    clock.time.return_value = 345
+    assert (await submit(service, "dave", "d"))["bucket_id"] == newer
+    clock.time.return_value = 360
+    await service.pool.sweep()
+    assert service.pool.manager.scaled == [(older, 0)]
+
+
+@pytest.mark.asyncio
+async def test_draining_bucket_rediscovers_endpoint_without_waking(service, monkeypatch):
+    register_bucket(service, "a")
+    service.config.frontend_idle_ttl_seconds["web"] = 1
+    bucket = service.db.get("bucket", "a")
+    del bucket["adapter"]
+    service.db.put("bucket", "a", {**bucket, "status": "draining"})
+    endpoint = {"url": "http://current-pod", "token": "test"}
+    service.pool.manager.endpoint = AsyncMock(side_effect=[None, endpoint, endpoint, endpoint])
+    adapter = AsyncMock()
+    adapter.status.side_effect = [{"busy": True}, {"busy": False}, {"busy": False}, {"busy": False}]
+    factory = Mock(return_value=adapter)
+    monkeypatch.setattr("container_up.bucket_scheduler.AdapterClient", factory)
+    monkeypatch.delattr(service.pool, "client")  # Exercise the real client's endpoint lookup.
+    service.pool.ready = AsyncMock(side_effect=AssertionError("woke a draining bucket"))
+
+    await service.pool.sweep()
+    await service.pool.sweep()
+    assert not service.pool.manager.scaled
+    await service.pool.sweep()
+    assert service.db.get("bucket", "a")["status"] == "running"
+    expire(service)
+    await service.pool.sweep()
+    factory.assert_called_once_with(endpoint)
+    assert service.pool.manager.scaled == [("a", 0)]
+    assert service.db.get("bucket", "a")["status"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_drain_resumes_after_replica_count_reached_zero(service):
+    register_bucket(service, "a")
+    service.db.put("bucket", "a", {**service.db.get("bucket", "a"), "status": "draining"})
+    service.pool.manager.desired_replicas = AsyncMock(return_value=0)
+    service.pool.manager.wait_stopped = AsyncMock()
+    service.pool.manager.endpoint = AsyncMock(side_effect=AssertionError("no running Pod"))
+    await service.pool.sweep()
+    service.pool.manager.wait_stopped.assert_awaited_once_with("a")
+    assert service.db.get("bucket", "a")["status"] == "idle"
+    assert service.pool.stopped["a"].is_set()
+
+
+@pytest.mark.asyncio
 async def test_collected_output_releases_capacity_and_native_idle_controls_retirement(service):
     row = await submit(service, "alice", "r")
     expire(service)
@@ -232,6 +341,9 @@ async def test_collected_output_releases_capacity_and_native_idle_controls_retir
     await service.pool.sweep()
     assert not service.pool.manager.scaled
     native.jobs = []
+    await service.pool.sweep()
+    assert not service.pool.manager.scaled  # Native work ending starts a fresh countdown.
+    expire(service)
     await service.pool.sweep()
     assert service.pool.manager.scaled == [(row["bucket_id"], 0)]
     assert (await submit(service, "alice", "r"))["result"]["status"] == "completed"
@@ -248,6 +360,46 @@ async def test_frontend_pool_ownership_and_zero_ttl(service):
     expire(service)
     await service.pool.sweep()
     assert service.pool.manager.scaled == [(first["bucket_id"], 0)]
+
+
+@pytest.mark.asyncio
+async def test_native_idle_can_retire_with_stale_admitted_control_request(service):
+    row = await submit(service, "alice", "stale")
+    adapter = await service.pool.client(row["bucket_id"])
+    adapter.native.working.clear()
+    assert service.pool.busy(row["bucket_id"])
+    assert not service.pool.protected(row["bucket_id"])
+    await service.pool.sweep()
+    assert "native_idle_since" in service.db.get("bucket", row["bucket_id"])
+    expire(service)
+    await service.pool.sweep()
+    assert service.pool.manager.scaled == [(row["bucket_id"], 0)]
+
+
+@pytest.mark.asyncio
+async def test_idle_retirement_collects_result_after_lost_notification(service):
+    row = await submit(service, "alice", "lost-report")
+    adapter = await service.pool.client(row["bucket_id"])
+    adapter.answer(row)
+    await adapter.service.poll(row["request_id"])
+    assert not service.db.get("request", row["request_id"]).get("result")
+    expire(service)
+    await service.pool.sweep()
+    assert service.db.get("request", row["request_id"])["result"]["status"] == "completed"
+    assert service.pool.manager.scaled == [(row["bucket_id"], 0)]
+
+
+@pytest.mark.asyncio
+async def test_native_work_starting_during_final_check_aborts_retirement(service, monkeypatch):
+    row = await submit(service, "alice", "race")
+    await collected(service, row)
+    adapter = await service.pool.client(row["bucket_id"])
+    monkeypatch.setattr(adapter, "status", AsyncMock(side_effect=[{"busy": False}, {"busy": True}]))
+    expire(service)
+    await service.pool.sweep()
+    assert not service.pool.manager.scaled
+    bucket = service.db.get("bucket", row["bucket_id"])
+    assert bucket["status"] == "running" and "native_idle_since" not in bucket
 
 
 @pytest.mark.asyncio
@@ -269,6 +421,9 @@ async def test_failed_creation_releases_reservation(service):
 @pytest.mark.asyncio
 async def test_missing_bucket_waits_for_old_writer_before_terminal(service):
     row = await submit(service, "alice", "r")
+    second = await submit(service, "bob", "second")
+    other = await submit(service, "carol", "other")
+    assert row["bucket_id"] == second["bucket_id"] != other["bucket_id"]
     entered = asyncio.Event()
     leave = asyncio.Event()
 
@@ -282,9 +437,11 @@ async def test_missing_bucket_waits_for_old_writer_before_terminal(service):
     assert not service.db.get("request", "r").get("result")
     leave.set()
     await task
-    assert (
-        service.db.get("request", "r")["result"]["error"] == "BUCKET_MISSING_EXECUTION_INTERRUPTED"
-    )
+    for rid in ("r", "second"):
+        assert service.db.get("request", rid)["result"]["error"] == "BUCKET_MISSING_EXECUTION_INTERRUPTED"
+    assert not service.pool.bindings(row["bucket_id"])
+    assert not service.db.get("request", "other").get("result")
+    assert len(service.pool.bindings(other["bucket_id"])) == 1
 
 
 @pytest.mark.asyncio
