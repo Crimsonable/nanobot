@@ -1,6 +1,7 @@
 """Small HTTP client for the pinned native OpenCode API; no execution engine."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import httpx
@@ -66,6 +67,26 @@ class OpenCode:
     async def inbox(self, session_id):
         return (await self.call("GET", f"/api/session/{session_id}/inbox"))["data"]
 
+    async def forms(self, session_id):
+        return (await self.call("GET", f"/api/session/{session_id}/form"))["data"]
+
+    async def dismiss_question(self, session_id, form_id, *, message=None):
+        # Omitting message interrupts the step. Even an empty message tells V2 to continue.
+        response = await self.http.delete(f"/api/session/{session_id}/form/{form_id}",
+                                          params={} if message is None else {"message": message})
+        if response.status_code in (404, 409):  # Already answered, cancelled or gone.
+            return False
+        response.raise_for_status()
+        return True
+
+    async def wake_input(self, session_id, message_id):
+        # V2 wakes an existing inbox item when its delivery changes to steer.
+        # It may have been consumed/cancelled between our last read and PATCH.
+        response = await self.http.patch(f"/api/session/{session_id}/inbox/{message_id}",
+                                         json={"delivery": "steer"})
+        if response.status_code not in (404, 409):
+            response.raise_for_status()
+
     async def children(self, session_id):
         result, params = [], {"parentID": session_id, "limit": 100}
         while True:
@@ -91,12 +112,34 @@ class OpenCode:
                     seen.add(child["id"])
         return result
 
-    async def idle(self, sessions):
+    async def busy(self):
+        """Native ownership, durable inboxes and jobs are the source of truth."""
+        if (await self.call("GET", "/api/session/active"))["data"]:
+            return True
+        if (await self.call("GET", "/api/experimental/job"))["data"]:
+            return True
+        params = {"limit": 100}
+        while True:
+            page = await self.call("GET", "/api/session", params=params)
+            for offset in range(0, len(page["data"]), 8):
+                inboxes = await asyncio.gather(*(self.inbox(s["id"])
+                    for s in page["data"][offset:offset + 8]))
+                if any(inboxes):
+                    return True
+            cursor = page.get("cursor", {}).get("next")
+            if not cursor:
+                break
+            params = {"limit": 100, "cursor": cursor}
+        # An inbox can have been consumed while we were enumerating sessions.
+        return bool((await self.call("GET", "/api/session/active"))["data"]
+                    or (await self.call("GET", "/api/experimental/job"))["data"])
+
+    async def idle(self, sessions, *, ignore_inbox=None):
         active = (await self.call("GET", "/api/session/active"))["data"]
         if any(info["id"] in active for info in sessions):
             return False
         for info in sessions:
-            if await self.inbox(info["id"]):
+            if info["id"] != ignore_inbox and await self.inbox(info["id"]):
                 return False
         if not sessions:
             return True

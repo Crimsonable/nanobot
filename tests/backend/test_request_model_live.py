@@ -78,6 +78,7 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
     skill = workspace / ".agents/skills/local-proof/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: local-proof\ndescription: Local skill proof\n---\nLocal skill body")
+    (workspace / "AGENTS.md").write_text("Business rule for OpenCode customers.")
     (workspace / "opencode.json").write_text('{"model":"unavailable/must-not-load"}')
     service = FastAPI()
     calls, started, release = [], asyncio.Event(), asyncio.Event()
@@ -111,9 +112,11 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
         async with asyncio.timeout(20):
             while True:
                 skills = await native.call("GET", "/api/skill", params={"location[directory]": str(workspace)})
-                if "local-proof" in json.dumps(skills):
+                skill_ids = {skill["id"] for skill in skills["data"]}
+                if "local-proof" in skill_ids:
                     break
                 await asyncio.sleep(.1)
+        assert skill_ids.isdisjoint({"opencode", "report"})
         store = RequestModelStore(config.state_root)
         ref = store.save("first", RequestModel(provider=protocol, baseURL=endpoint + "/" + protocol + "/v1",
             apiKey="override-key", model="requested-model"))
@@ -144,6 +147,16 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
         overridden = [call for call in calls if call["provider"] == protocol]
         defaults = [call for call in calls if call["provider"] == "default"]
         assert overridden and defaults
+        model_inputs = [json.dumps(call["body"]) for call in overridden]
+        assert any("<id>local-proof</id>" in body for body in model_inputs)
+        primary_inputs = [body for body in model_inputs if "<id>local-proof</id>" in body]
+        for body in primary_inputs:
+            assert "running in pcc_agent" in body
+            assert "Prefer /tmp/pcc_agent " in body
+            assert "tools.pcc_agent.session_move" in body
+            assert "Business rule for OpenCode customers." in body
+        for body in model_inputs:
+            assert "<id>opencode</id>" not in body and "<id>report</id>" not in body
         auth = "x-api-key" if protocol == "anthropic" else "x-goog-api-key" if protocol == "google" else "authorization"
         for call in overridden:
             key = "peer-key" if call["body"].get("model") == "peer-model" else "override-key"

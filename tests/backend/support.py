@@ -16,6 +16,8 @@ class FakeNative:
         self.sessions, self.history, self.inputs = {}, {}, {}
         self.deleted, self.submissions = [], []
         self.active = False
+        self.working = set()
+        self.inboxes = {}
         self.jobs = []
         self.http = httpx.AsyncClient(
             base_url="http://native", transport=httpx.MockTransport(self.respond)
@@ -60,6 +62,7 @@ class FakeNative:
         if native["message_id"] in self.inputs:
             return
         self.inputs[native["message_id"]] = metadata
+        self.working.add(native["session_id"])
         self.history[native["session_id"]].append(
             {
                 "id": native["message_id"],
@@ -78,11 +81,20 @@ class FakeNative:
             result.extend(s for s in self.sessions.values() if s.get("parentID") == info["id"])
         return copy.deepcopy(result)
 
-    async def idle(self, tree):
-        return not self.active and not self.jobs
+    async def inbox(self, sid):
+        return self.inboxes.get(sid, [])
+
+    async def busy(self):
+        return bool(self.active or self.working or self.jobs or any(self.inboxes.values()))
+
+    async def idle(self, tree, *, ignore_inbox=None):
+        return not (self.active or self.jobs or any(s['id'] in self.working for s in tree)
+                    or any(self.inboxes.get(s['id']) for s in tree if s['id'] != ignore_inbox))
 
     async def cancel_input(self, native):
         self.active = False
+        self.working.discard(native['session_id'])
+        self.inboxes[native['session_id']] = []
 
     async def call(self, method, path, **kwargs):
         return {
@@ -111,6 +123,8 @@ class FakeNative:
 
     def answer(self, row, text="done", *, idle=True, error=None, title="Generated conversation title"):
         sid, mid = row["submit"]["session_id"], message_id(row)
+        if idle:
+            self.working.discard(sid)
         if title is not None:
             self.sessions[sid].setdefault("title", title)
         before = len(self.history[sid])
@@ -160,6 +174,9 @@ class FakeManager:
 
     async def exists(self, bucket_id, frontend_id):
         return bucket_id not in self.missing
+
+    async def desired_replicas(self, bucket_id, frontend_id):
+        return 1 if await self.exists(bucket_id, frontend_id) else None
 
     async def wait_stopped(self, bucket_id):
         pass
@@ -220,9 +237,9 @@ class LocalAdapter(AdapterClient):
         await self.service.poll(submit["request_id"])
         return result
 
-    async def request(self, rid):
+    async def snapshot(self, rid):
         await self.service.poll(rid)
-        return await super().request(rid)
+        return await super().snapshot(rid)
 
     async def events(self, rid, after=0):
         await self.service.poll(rid)
@@ -277,12 +294,10 @@ class LocalControl:
 
         return await self.service.submit(frontend, Inbound.model_validate(body))
 
-    async def request(self, frontend, request_id):
-        from fastapi import HTTPException
-        row = self.service.db.get("request", request_id)
-        if not row or row["submit"]["identity"]["frontend_id"] != frontend:
-            raise HTTPException(404, "request not found")
-        return row
+    async def request(self, frontend, request_id, *, wait_admission=False):
+        if wait_admission:
+            return await self.service.wait_admission(frontend, request_id)
+        return self.service.request(frontend, request_id)
 
     async def bucket(self, bucket_id):
         return self.service.db.get("bucket", bucket_id)

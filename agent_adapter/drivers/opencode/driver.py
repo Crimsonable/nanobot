@@ -8,23 +8,40 @@ import logging
 import os
 import secrets
 import signal
+import time
 from collections import deque
 from pathlib import Path
 
 import httpx
 from pydantic import Field
 
-from agent_backend.models import StrictModel, Submit, digest
-from agent_backend.protocol import AgentEvent, ProtocolError, Resources, SessionArchive, SessionInfo
-from agent_adapter.drivers.base import Observation
+from agent_adapter.drivers.base import Observation, SessionChanges
 from agent_adapter.drivers.opencode.client import OpenCode
-from agent_adapter.drivers.opencode.events import SESSION_EVENTS, part_id, session_info, translate
-from agent_adapter.drivers.opencode.history import verify_history
+from agent_adapter.drivers.opencode.history import history_at_workspace, verify_history
 from agent_adapter.drivers.opencode.logger import SessionLogger
-from agent_adapter.drivers.opencode.reply import accumulate, result_for, snapshot_events
-from agent_adapter.drivers.opencode.transport import messages, sse
+from agent_adapter.drivers.opencode.observation import Turn, project_observation
+from agent_adapter.drivers.opencode.transport import compact_uploads, messages, sse
+from agent_backend.models import Result, StrictModel, Submit, digest
+from agent_backend.protocol import ProtocolError, Resources, SessionArchive, SessionInfo
 
 log = logging.getLogger(__name__)
+INACTIVE_GRACE_SECONDS = 5
+QUEUE_GRACE_SECONDS = 15
+QUEUE_RETRY_SECONDS = 60
+QUESTION_TIMEOUT_SECONDS = 60
+QUESTION_TIMEOUT_MESSAGE = (
+    "用户在等待期限内未回答，请根据已有信息继续处理。不要再次询问同一问题，"
+    "不要将未回答视为同意。若必须由用户确认，请说明原因并结束本轮。"
+)
+
+
+def _is_successor(item, request_id, now):
+    if item.get("type") != "user":
+        return False
+    managed = item.get("payload", {}).get("metadata", {}).get("managed", {})
+    deadline = managed.get("deadline_at")
+    return (managed.get("request_id") not in (None, "", request_id)
+            and (deadline is None or deadline > now))
 
 
 class OpenCodeOptions(StrictModel):
@@ -65,6 +82,8 @@ class OpenCodeDriver:
         self.external_native = native is not None
         self.process = self.live_task = None
         self.events = deque(maxlen=4096)
+        self.changes = SessionChanges()
+        self.question_timers: dict[tuple[str, str], asyncio.TimerHandle] = {}
         self.resources = Resources()
         self.config_hash = None
         self.logger = SessionLogger(config.logging_file)
@@ -146,6 +165,9 @@ class OpenCodeDriver:
             return False
 
     async def close(self):
+        for timer in self.question_timers.values():
+            timer.cancel()
+        self.question_timers.clear()
         if self.live_task:
             self.live_task.cancel()
             await asyncio.gather(self.live_task, return_exceptions=True)
@@ -170,17 +192,30 @@ class OpenCodeDriver:
         while True:
             try:
                 async with self.native.http.stream("GET", "/api/event", timeout=httpx.Timeout(30, read=45)) as response:
+                    connected = False
                     async for event in sse(response):
-                        if event["type"] != "server.connected":
-                            self.events.append(event)
+                        if not connected:
+                            self.changes.notify()  # Reconcile durable history across a stream gap.
+                            connected = True
+                        if event["type"] in {"server.connected", "server.heartbeat"}:
+                            continue
+                        data = event.get("data") or {}
+                        if event["type"] == "form.created":
+                            # V2 nests the owner in the form instead of the event envelope.
+                            data["sessionID"] = data["form"].get("sessionID")
+                        elif event["type"] in {"form.replied", "form.cancelled"}:
+                            if timer := self.question_timers.pop((data.get("sessionID"), data["id"]), None):
+                                timer.cancel()
+                        self.events.append(event)
+                        # A new child may not be part of its parent's last observed tree yet.
+                        session = data.get("parentID") if event["type"] == "session.created" else data.get("sessionID")
+                        self.changes.notify(session)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 log.warning("engine event stream reconnecting")
             await asyncio.sleep(1)
 
     async def busy(self):
-        if (await self.native.call("GET", "/api/session/active"))["data"]:
-            return True
-        return bool((await self.native.call("GET", "/api/experimental/job"))["data"])
+        return await self.native.busy()
 
     @staticmethod
     def session_info(info):
@@ -206,108 +241,158 @@ class OpenCodeDriver:
             text += "\n\nAttachments:\n" + "\n".join(f"{a.filename} ({a.content_type}): {a.url or a.path}" +
                 (" (requires authorized access)" if a.requires_auth else "") for a in submit.attachments)
         await self.native.submit(checkpoint["native"], text, metadata)
+        # Only a durably admitted successor can dismiss a pending question.
+        self.changes.notify(submit.session_id)
+
+    def _question_due(self, key):
+        self.question_timers.pop(key, None)
+        # A timer only wakes the observer. Recheck the turn, form and inbox before acting.
+        self.changes.notify(key[0])
+
+    async def _resolve_questions(self, submit, timelines):
+        """Only act on a pending native form owned by a running tool in this turn."""
+        for sid, timeline in timelines.items():
+            running = {
+                (msg["id"], part["id"]): part["time"]["ran"] / 1000
+                for msg in timeline
+                if msg["type"] == "assistant" and msg["time"].get("completed") is None
+                for part in msg["content"]
+                if part["type"] == "tool" and part["name"] == "question"
+                and part["state"]["status"] == "running"
+            }
+            if not running:
+                continue
+            for form in await self.native.forms(sid):
+                metadata = form.get("metadata") or {}
+                tool = metadata.get("tool") or {}
+                started = running.get((tool.get("messageID"), tool.get("id")))
+                if form["sessionID"] != sid or metadata.get("kind") != "question" or started is None:
+                    continue
+                inbox = await self.native.inbox(submit.session_id)
+                now = time.time()
+                superseded = any(_is_successor(item, submit.request_id, now) for item in inbox)
+                key = sid, form["id"]
+                delay = started + QUESTION_TIMEOUT_SECONDS - now
+                if not superseded and delay > 0:
+                    if key not in self.question_timers:
+                        self.question_timers[key] = asyncio.get_running_loop().call_later(
+                            delay, self._question_due, key)
+                    continue
+                if timer := self.question_timers.pop(key, None):
+                    timer.cancel()
+                message = None if superseded else QUESTION_TIMEOUT_MESSAGE
+                if await self.native.dismiss_question(*key, message=message):
+                    log.info("question dismissed request_id=%s reason=%s", submit.request_id,
+                             "new_message" if superseded else "timeout")
+                    self.changes.notify(submit.session_id)
 
     async def cancel(self, checkpoint):
         await self.native.cancel_input(checkpoint["native"])
 
+    async def _waiting(self, submit, checkpoint):
+        """A queued input has no timeline. Never replay history just to wait for it."""
+        native = checkpoint["native"]
+        root, mid = native["session_id"], native["message_id"]
+        items = await self.native.inbox(root)
+        if not any(item["id"] == mid for item in items):
+            checkpoint.pop("queue_idle_since", None)
+            checkpoint.pop("wake_after", None)
+            return False
+        checkpoint.pop("inactive", None)
+        head = items[0]
+        managed = head.get("payload", {}).get("metadata", {}).get("managed", {})
+        if (head["id"] != mid or head.get("type") != "user"
+                or managed.get("request_id") != submit.request_id):
+            checkpoint.pop("queue_idle_since", None)
+            return True
+        now = time.time()
+        if now < checkpoint.get("wake_after", 0):
+            return True
+        tree = await self.native.tree(root)
+        if not await self.native.idle(tree, ignore_inbox=root):
+            checkpoint.pop("queue_idle_since", None)
+            return True
+        if now - checkpoint.setdefault("queue_idle_since", now) < QUEUE_GRACE_SECONDS:
+            return True
+        # A restart can leave a durable queue without an owner. Only steer the
+        # same managed head, never re-post a prompt or preempt live work.
+        current = await self.native.inbox(root)
+        if (current and current[0] == head and await self.native.idle(tree, ignore_inbox=root)
+                and (submit.deadline_at is None or submit.deadline_at > time.time())):
+            await self.native.wake_input(root, mid)
+            checkpoint["wake_after"] = time.time() + QUEUE_RETRY_SECONDS
+            log.info("woke queued native input request_id=%s", submit.request_id)
+        checkpoint.pop("queue_idle_since", None)
+        return True
+
     async def observe(self, submit: Submit, checkpoint):
-        state = copy.deepcopy(checkpoint)
-        native = state["native"]
-        tree = await self.native.tree(native["session_id"])
-        output = Observation(checkpoint=state)
-        history = await messages(self.native.http, native["session_id"], message_id=native["message_id"])
+        checkpoint = copy.deepcopy(checkpoint)
+        native = checkpoint["native"]
+        root = native["session_id"]
+        if "projections" not in checkpoint and await self._waiting(submit, checkpoint):
+            return Observation(checkpoint=checkpoint)
+        # Older checkpoints can predate upload compaction.
+        for projection in checkpoint.get("projections", {}).values():
+            for part in projection.get("parts", {}).values():
+                if part.get("type") == "tool":
+                    compact_uploads(part["state"])
+        history = await messages(self.native.http, root, message_id=native["message_id"])
         if not history:
-            return output
-        boundary = next((i for i, m in enumerate(history[1:], 1) if m["type"] == "user"), len(history))
-        end = next((m["time"]["created"] for m in history[boundary:] if m["type"] == "assistant"), float("inf"))
-        has_next = boundary < len(history)
-        history = history[:boundary]
-        start = next((m["time"]["created"] for m in history if m["type"] == "assistant"), history[0]["time"]["created"])
-        sessions = [info["id"] for info in tree]
-        settled = has_next or (history[-1]["type"] == "idle" and await self.native.idle(tree))
-        if settled:
-            # Jobs can change session resources while idle() is being checked.
-            # Reconcile the complete resources at the execution boundary.
-            tree = await self.native.tree(native["session_id"])
-            sessions = [info["id"] for info in tree]
-        outcome = history[-1] if history[-1]["type"] == "idle" else None
-        if has_next and not outcome:
-            last = next((m for m in reversed(history) if m["type"] == "assistant"), {})
-            error = last.get("error")
-            outcome = {"outcome": "failed" if error else "succeeded", "error": error}
-        seen = set(state.get("seen", []))
-        for info in tree:
-            projection = state.setdefault("projections", {}).setdefault(info["id"], {})
-            # Creation commonly predates this request (or the live connection).
-            # Seed all session fields so later lifecycle events remain valid.
-            projection.setdefault("session", session_info(info))
+            waiting = any(item["id"] == native["message_id"] for item in await self.native.inbox(root))
+            inactive = not waiting and await self.native.idle([{"id": root}], ignore_inbox=root)
+            expired = self._inactive(checkpoint, "missing", inactive)
+            return Observation(checkpoint=checkpoint, result=Result(request_id=submit.request_id,
+                status="failed", error="NATIVE_INPUT_MISSING") if expired else None)
 
-        def ingest(sid, event):
-            if event["id"] in seen:
-                return
-            projection = state.setdefault("projections", {}).setdefault(sid, {})
-            projection["directory"] = tree[0]["location"]["directory"]
-            output.events.extend(AgentEvent.model_validate(e) for e in translate(event, projection))
-            seen.add(event["id"])
-            line = self.logger.format(event, {**submit.identity.model_dump(), "chat_id": submit.chat_id})
-            if line:
+        turn = Turn.from_history(history)
+        tree = await self.native.tree(root)
+        self.changes.include_tree(root, tree)
+        settled = turn.has_next
+        if not settled:
+            # Queued later inputs do not keep a completed/interrupted turn open.
+            inactive = await self.native.idle(tree, ignore_inbox=root)
+            last = turn.messages[-1]
+            explicit_end = last["type"] == "idle" or (
+                last["type"] == "assistant" and last.get("error") and last["time"].get("completed") is not None)
+            settled = inactive and (explicit_end or self._inactive(checkpoint, digest(turn.messages), True))
+            if not inactive:
+                self._inactive(checkpoint, "", False)
+            if settled:
+                # Jobs can change session resources while idle() is being checked.
+                tree = await self.native.tree(root)
+
+        live_events = list(self.events)
+        timelines = {}
+        for info in tree:
+            sid = info["id"]
+            if sid == root:
+                timelines[sid] = turn.messages
+            else:
+                child = await messages(self.native.http, sid, since=turn.start)
+                timelines[sid] = [m for m in child if turn.start <= m["time"]["created"] < turn.end]
+
+        if not settled:
+            await self._resolve_questions(submit, timelines)
+        output, accepted = project_observation(submit.request_id, checkpoint, turn, tree,
+                                               timelines, live_events, settled=settled)
+        owner = {**submit.identity.model_dump(), "chat_id": submit.chat_id}
+        for event in accepted:
+            if line := self.logger.format(event, owner):
                 self.logger.write(line)
-
-        assistants = {m["id"] for m in history if m["type"] == "assistant"}
-        for event in list(self.events):
-            data = event.get("data", {})
-            sid = data.get("sessionID")
-            session_event = event["type"] in SESSION_EVENTS
-            lower = history[0]["time"]["created"] if session_event else start
-            if sid not in sessions or not lower <= event.get("created", 0) < end:
-                continue
-            if sid == native["session_id"] and data.get("assistantMessageID") and data["assistantMessageID"] not in assistants:
-                continue
-            if sid == native["session_id"] and data.get("inboxID") and data["inboxID"] != native["message_id"]:
-                continue
-            if not session_event and event["created"] <= state.get("snapshot_through", {}).get(sid, -1):
-                continue
-            projection = state.get("projections", {}).get(sid, {})
-            if event["type"] in {"session.text.delta", "session.reasoning.delta"}:
-                category = event["type"].split(".")[1]
-                pid = part_id(f"{data['assistantMessageID']}:{category}:{data['ordinal']}")
-                part = projection.get("parts", {}).get(pid)
-                if not part or part.get("time", {}).get("end") is not None:
-                    continue
-            ingest(sid, event)
-        reply = {}
-        for sid in sessions:
-            timeline = history if sid == native["session_id"] else [m for m in
-                await messages(self.native.http, sid, since=start) if start <= m["time"]["created"] < end]
-            for event in snapshot_events(sid, timeline):
-                if sid == native["session_id"]:
-                    accumulate(reply, event)
-                ingest(sid, event)
-            through = max((m["time"].get("completed", m["time"]["created"] if m["type"] == "idle" else -1)
-                           for m in timeline), default=-1)
-            state.setdefault("snapshot_through", {})[sid] = through
-        # The same recovery rule as full message parts: publish complete session
-        # resources as ordinary events. Queries only read the resulting log.
-        for info in tree:
-            value = session_info(info)
-            projected = state["projections"][info["id"]]["session"]
-            if projected["time"]["updated"] > value["time"]["updated"]:
-                value = copy.deepcopy(projected)
-            key = "snapshot_session_" + digest(value)
-            if key not in seen:
-                output.events.append(AgentEvent(id=key, type="session.updated", properties={"info": value}))
-                seen.add(key)
-            state["projections"][info["id"]]["session"] = value
-        state["seen"] = sorted(seen)
-        if has_next:
-            reply["execution"] = "session.execution." + outcome["outcome"]
-        if settled:
-            error = outcome.get("error")
-            terminal = {"request_id": submit.request_id,
-                "status": {"succeeded": "completed", "failed": "failed", "interrupted": "cancelled"}[outcome["outcome"]],
-                "error": error.get("message", str(error)) if isinstance(error, dict) else error}
-            output.result = result_for(terminal, reply, [])
         return output
+
+    @staticmethod
+    def _inactive(checkpoint, signature, inactive):
+        """Require stable native inactivity before closing a turn with no end marker."""
+        if not inactive:
+            checkpoint.pop("inactive", None)
+            return False
+        now = time.time()
+        previous = checkpoint.get("inactive", {})
+        if previous.get("signature") != signature:
+            checkpoint["inactive"] = {"signature": signature, "since": now}
+            return False
+        return now - previous["since"] >= INACTIVE_GRACE_SECONDS
 
     async def export_session(self, session_id):
         tree = await self.native.tree(session_id)
@@ -336,11 +421,12 @@ class OpenCodeDriver:
         if not await self.native.idle(tree):
             raise ProtocolError("SESSION_BUSY", "session has pending work")
         expected = {data["info"]["id"]: data for data in archive.payload}
-        if (not missing_ok and {info["id"] for info in tree} != set(expected)) or any(info["id"] not in expected for info in tree):
+        actual_ids = {info["id"] for info in tree}
+        matches = actual_ids <= expected.keys() if missing_ok else actual_ids == expected.keys()
+        if not matches:
             raise ProtocolError("HISTORY_MISMATCH", "session tree differs from archive")
         for info in tree:
-            data = copy.deepcopy(expected[info["id"]])
-            data["info"]["location"] = {"directory": workspace}
+            data = history_at_workspace(expected[info["id"]], workspace)
             try:
                 verify_history(data, await self.native.export_session(info["id"]))
             except RuntimeError as exc:
@@ -352,9 +438,7 @@ class OpenCodeDriver:
         if not await self.native.idle(tree):
             raise ProtocolError("SESSION_BUSY", "target has pending work")
         for original in archive.payload:
-            data = copy.deepcopy(original)
-            data["info"]["location"] = {"directory": workspace}
-            await self.native.import_session(data, Path(workspace))
+            await self.native.import_session(history_at_workspace(original, workspace), Path(workspace))
         await self.verify_session(archive, workspace)
 
     async def delete_session(self, archive, workspace):

@@ -1,8 +1,52 @@
+import json
+
 import httpx
 import pytest
 
-from agent_adapter.drivers.opencode.transport import messages
 from agent_adapter.drivers.opencode.client import OpenCode
+from agent_adapter.drivers.opencode.transport import messages, sse
+
+
+@pytest.mark.parametrize("status", [204, 404, 409, 503])
+async def test_queue_wakeup_only_patches_existing_input(status):
+    def respond(request):
+        assert request.method == "PATCH"
+        assert request.url.path == "/api/session/s/inbox/msg_1"
+        assert json.loads(request.content) == {"delivery": "steer"}
+        return httpx.Response(status)
+
+    native = OpenCode({"url": "http://native", "password": "test"})
+    await native.http.aclose()
+    native.http = httpx.AsyncClient(base_url="http://native", transport=httpx.MockTransport(respond))
+    try:
+        if status == 503:
+            with pytest.raises(httpx.HTTPStatusError):
+                await native.wake_input("s", "msg_1")
+        else:
+            await native.wake_input("s", "msg_1")
+    finally:
+        await native.close()
+
+
+async def test_upload_bodies_pruned_before_sse_buffering_and_history_projection():
+    args = {"filename": "part.bin", "content_base64": "A" * 1_000_000}
+    state = {"input": {"code": "upload()"}, "metadata": {
+        "toolCalls": [{"tool": "office_upload_file", "status": "completed", "input": args}]},
+        "content": [{"type": "text", "text": "receipt"}]}
+    frame = {"type": "session.tool.progress", "data": {"metadata": state["metadata"]}}
+    response = httpx.Response(200, headers={"content-type": "text/event-stream"},
+        content="data: " + json.dumps(frame) + "\n\n", request=httpx.Request("GET", "http://native"))
+    events = [e async for e in sse(response)]
+    expected = {"toolCalls": [{"tool": "office_upload_file", "status": "completed",
+                               "input": {"filename": "part.bin"}}]}
+    assert events[0]["data"]["metadata"] == expected
+    history = {"data": [{"id": "assistant", "type": "assistant",
+                         "content": [{"type": "tool", "state": state}]}]}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=history))
+    async with httpx.AsyncClient(base_url="http://native", transport=transport) as http:
+        items = await messages(http, "s")
+    assert items[0]["content"][0]["state"] == {**state, "metadata": expected}
+    assert len(args["content_base64"]) == 1_000_000
 
 
 @pytest.mark.asyncio
@@ -25,7 +69,7 @@ async def test_paginated_history_uses_cursor_without_repeating_order():
             "input",
             "answer",
         ]
-    assert queries == [{"order": "desc", "limit": "200"}, {"limit": "200", "cursor": "old"}]
+    assert queries == [{"order": "desc", "limit": "2"}, {"limit": "32", "cursor": "old"}]
 
 
 @pytest.mark.asyncio

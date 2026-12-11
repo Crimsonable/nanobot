@@ -1,6 +1,5 @@
 """The same Gateway -> CU -> Adapter workflow against every harness."""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -9,6 +8,7 @@ from support import LocalControl
 
 from agent_backend.config import BucketSettings, ControlConfig, GatewaySettings
 from channel_gateway.server import create_app
+from channel_gateway.channel_service import ChannelService
 
 pytestmark = [pytest.mark.business, pytest.mark.conformance]
 
@@ -23,7 +23,8 @@ async def test_gateway_control_adapter_result_routing_and_capacity(
     cu = control.service
     cu.config.bucket_templates["web"] = BucketSettings(workspace_root=h.config.workspace_root)
     cu.pool.client = AsyncMock(return_value=h)
-    channels = SimpleNamespace(deliver=AsyncMock(), stop=AsyncMock(), parsers={})
+    channels = ChannelService(config)
+    channels.deliver = AsyncMock()
     app = create_app(config, GatewaySettings(state_root=tmp_path / "gateway"), channels, control)
     gw = app.state.service
     gw.backend.client = AsyncMock(return_value=h)

@@ -54,7 +54,7 @@ Windows 可执行跨后端契约、恢复和多数业务测试；工作区安全
 | B01 跨后端业务 | Gateway→CU→Adapter 完成/失败/取消、入站幂等、可信路由覆盖伪造 metadata、CU 释放容量、Gateway 不保存请求、跨 frontend 查询拒绝 | `backend/test_adapter_business.py` |
 | B02 调度与会话 | pool/individual、容量与并发、原桶亲和、失桶、Kubernetes 冲突、休眠恢复、模式切换、迁移失败恢复/源变更不删除 | `backend/test_bucket_*.py`, `test_control.py`, `test_session_migration.py` |
 | B03 附件 | Adapter 流式转发与凭据、幂等合并、纯附件结果、取消不交付、root/终态/超时/大小/ID 校验、callback token 权限 | `backend/test_adapter_artifacts.py` |
-| B04 渠道与流 | Gateway 原样代理 SSE、断开释放 upstream、Web/QXT/飞书上传投递、异步结果、标题延迟、订阅失败日志与取消传播 | `backend/test_gateway*.py`, `test_channel_delivery.py`, `test_session_title.py`, 顶层 `test_gateway*.py` |
+| B04 渠道与流 | Gateway 原样代理 SSE、断开释放 upstream、Web/QXT上传投递、异步结果、标题延迟、订阅失败日志与取消传播 | `backend/test_gateway*.py`, `test_channel_delivery.py`, `test_session_title.py`, 顶层 `test_gateway*.py` |
 | B05 工作区与资产 | 工作区鉴权、隔离、软/硬链接、原子提交、上传恢复、ZIP、权限；asset-sync 校验、回滚与多 frontend 配置 | `backend/test_workspace_api.py`, `asset_sync/test_asset_sync.py` |
 | D01 OpenCode 执行 | 子 agent 输出作为事件且不计入根回复/用量、下一输入边界、后台任务延迟完成、断线以完整 part 补齐而不伪造 delta | `backend/test_opencode_driver_contract.py` |
 | D02 原生进程与资源 | 仅监听回环、隔离 bucket token 与 callback token、启动前插件/权限检查、MCP 配置转换与删除、私有配置不被改写、SSE 多行解析 | `backend/test_opencode_driver_contract.py` |

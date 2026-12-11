@@ -6,7 +6,7 @@ def resolve(events, **result):
     for kind, data in events:
         accumulate(state, {"type": kind, "data": data})
     state["execution"] = "session.execution.succeeded"
-    return result_for({"request_id": "r", "status": "completed", **result}, state, [])
+    return result_for({"request_id": "r", "status": "completed", **result}, state)
 
 
 def test_final_step_text_is_ordered_and_usage_spans_all_steps():

@@ -24,7 +24,8 @@ from container_up.server import create_app as control_app
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform != "linux" or not os.environ.get("OPENCODE_TEST_BINARY"),
     reason="requires the pinned Linux executable")
-async def test_complete_protocol_chain_and_restart_replay(tmp_path):
+async def test_complete_protocol_chain_and_restart_replay(tmp_path, caplog):
+    caplog.set_level("INFO", logger="request_timing")
     model_port, cu_port, gw_port = port(), port(), port()
     common = tmp_path / "common"
     private = common / "web/config"
@@ -39,15 +40,17 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
     config = BucketConfig(bucket_id="b", frontend_id="web", common_root=common,
         workspace_root=tmp_path / "users", state_root=tmp_path / "bucket",
         permissions_file=permissions,
-        gateway_url=f"http://127.0.0.1:{gw_port}", adapter={"port": port(),
+        gateway_url=f"http://127.0.0.1:{gw_port}", control_url=f"http://127.0.0.1:{cu_port}", adapter={"port": port(),
             "context_root": tmp_path / "context", "driver_options": {
                 "port": port(), "binary": os.environ["OPENCODE_TEST_BINARY"],
                 "plugin_dir": Path(__file__).resolve().parents[2] / "opencode_plugin"}})
     model = FastAPI()
     model_calls = []
     workspace = config.workspace_root / "web/alice"
-    workspace.mkdir(parents=True)
-    (workspace / "report.txt").write_text("published through adapter")
+    project = workspace / "projects" / "巡检"
+    project.mkdir(parents=True)
+    (project / "report.txt").write_text("published through adapter")
+    (project / "AGENTS.md").write_text("Project rule for the live test.")
 
     @model.post("/v1/chat/completions")
     async def complete(request: Request):
@@ -60,7 +63,7 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
             if users and users[-1]["content"] == "hello" and not any(m["role"] == "tool" for m in body["messages"]):
                 events[0]["choices"][0]["delta"] = {"tool_calls": [{"index": 0, "id": "publish-proof",
                     "type": "function", "function": {"name": "publish_attachment",
-                        "arguments": json.dumps({"files": [{"path": str(workspace / "report.txt")}]})}}]}
+                        "arguments": json.dumps({"files": [{"path": "report.txt"}]})}}]}
                 events[-1]["choices"][0]["finish_reason"] = "tool_calls"
             for event in events:
                 yield "data: " + json.dumps(event) + "\n\n"
@@ -89,7 +92,8 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
             service.pool.manager.ensure = AsyncMock()
             async with running(cu, cu_port), running(gw, gw_port):
                 async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gw_port}", timeout=45) as http:
-                    body = {"request_id": "r", "user_id": "alice", "content": "hello", "stream": True}
+                    body = {"request_id": "r", "user_id": "alice", "content": "hello", "stream": True,
+                            "project_path": str(project)}
                     response = await http.post("/inbound-sync/web", json=body)
                     assert response.status_code == 200, response.text
                     assert 'event: adapter.event' in response.text
@@ -100,6 +104,8 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
                     assert result["status"] == "completed" and result["content"] == "local reply"
                     assert len(result["attachments"]) == 1, [c["messages"] for c in model_calls]
                     assert uploaded == [b"published through adapter"]
+                    assert any("Project rule for the live test." in str(m["content"])
+                               for call in model_calls for m in call["messages"] if m["role"] == "system")
                     async with asyncio.timeout(10):
                         while not service.db.get("request", "r").get("result"):
                             await asyncio.sleep(0.1)
@@ -122,3 +128,12 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path):
                 assert await client.events("r") == first
             finally:
                 await client.close()
+    marks = [json.loads(r.getMessage().removeprefix("request_timing ")) for r in caplog.records
+             if r.name == "request_timing"]
+    stages = [m["stage"] for m in marks]
+    for stage in ("gateway_inbound", "gateway_dispatch", "bucket_ready", "adapter_accepted",
+                  "first_text_committed", "stream_first_text", "adapter_terminal", "stream_result"):
+        assert stages.count(stage) == 1
+    assert all(m["request_id"] == "r" for m in marks)
+    assert marks[stages.index("bucket_ready")]["bucket_start"] == "warm"
+    assert marks[stages.index("first_text_committed")]["sequence"] == marks[stages.index("stream_first_text")]["sequence"]

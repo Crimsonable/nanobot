@@ -12,6 +12,7 @@ import pytest_asyncio
 from adapter_harness import Harness, bucket_config
 
 from agent_adapter.drivers.opencode.driver import OpenCodeDriver
+from agent_adapter.drivers.opencode.observation import Turn, project_observation
 from agent_adapter.drivers.opencode.transport import sse
 from agent_backend.models import Submit
 from agent_backend.protocol import Resources
@@ -57,17 +58,32 @@ async def test_child_output_is_streamed_but_not_counted_in_root_reply_or_usage(o
     assert replay.events == [] and replay.result == observation.result
 
 
-async def test_queued_turn_boundary_does_not_mix_next_answer(opencode):
+async def test_queued_turn_boundary_does_not_mix_next_answer(opencode, monkeypatch):
     h = opencode
     for rid in ("r", "next"):
         await h.enqueue(rid)
         await h.service.poll(rid)
     h.answer("r", "first answer", idle=False)
     h.answer("next", "second answer")
+    tree = AsyncMock(wraps=h.native.tree)
+    monkeypatch.setattr(h.native, "tree", tree)
     await h.service.poll("r")
+    tree.assert_awaited_once_with("ses_contract")
     await h.service.poll("next")
     assert h.service.snapshot("r")["result"]["content"] == "first answer"
     assert h.service.snapshot("next")["result"]["content"] == "second answer"
+
+
+async def test_input_waiting_for_native_history_does_not_read_session_tree(opencode, monkeypatch):
+    h = opencode
+    value = await h.enqueue()
+    checkpoint = h.service.record("r")["checkpoint"]
+    h.native.inboxes["ses_contract"] = [{"id": checkpoint["native"]["message_id"]}]
+    tree = AsyncMock(wraps=h.native.tree)
+    monkeypatch.setattr(h.native, "tree", tree)
+    observation = await h.driver.observe(Submit.model_validate(value), checkpoint)
+    assert observation.events == [] and observation.result is None and observation.checkpoint == checkpoint
+    tree.assert_not_awaited()
 
 
 async def test_background_jobs_delay_completion_even_after_root_idle(opencode):
@@ -98,6 +114,44 @@ async def test_disconnect_recovery_uses_full_parts_without_fabricating_delta(ope
         for e in events
     )
     assert h.service.snapshot("r")["result"]["content"] == "full answer after disconnect"
+    sequence = h.service.record("r")["first_text_sequence"]
+    first = h.service.events("r", sequence - 1)[0]["data"]["properties"]["part"]
+    assert first["type"] == "text" and first["text"] == "full answer after disconnect"
+
+
+def test_turn_boundaries_and_first_visible_root_text():
+    history = [
+        {"id": "u", "type": "user", "text": "input", "time": {"created": 1}},
+        {"id": "a", "type": "assistant", "agent": "default", "model": {"providerID": "p", "id": "m"},
+         "time": {"created": 3}},
+        {"id": "u2", "type": "user", "time": {"created": 7}},
+        {"id": "a2", "type": "assistant", "time": {"created": 9}},
+    ]
+    turn = Turn.from_history(history)
+    assert (turn.start, turn.end, turn.has_next, turn.messages) == (3, 9, True, history[:2])
+    assert Turn.from_history(history[:1]).start == 1
+    assert Turn.from_history(history[:3]).end == float("inf")
+
+    def event(name, sid, category, phase, delta=""):
+        return {"id": name, "type": f"session.{category}.{phase}", "created": 5,
+                "data": {"sessionID": sid, "assistantMessageID": "a" if sid == "root" else "child-a",
+                         "ordinal": 0, "delta": delta}}
+
+    checkpoint = {"native": {"session_id": "root", "message_id": "u"}}
+    tree = [{"id": sid, "location": {"directory": "/work"}} for sid in ("root", "child")]
+    timelines = {"root": turn.messages, "child": []}
+    live = [event("thinking", "root", "reasoning", "started"),
+            event("thought", "root", "reasoning", "delta", "thought"),
+            event("child-start", "child", "text", "started"), event("child-text", "child", "text", "delta", "child"),
+            event("start", "root", "text", "started"), event("space", "root", "text", "delta", " "),
+            event("visible", "root", "text", "delta", "answer")]
+    inputs = (checkpoint, history, tree, timelines, live)
+    before = copy.deepcopy(inputs)
+    output, _ = project_observation("r", checkpoint, turn, tree, timelines, live, settled=False)
+    assert inputs == before
+    assert output.first_text_event_id == "visible:0"
+    replay, _ = project_observation("r", output.checkpoint, turn, tree, timelines, live, settled=False)
+    assert replay.events == [] and replay.first_text_event_id is None
 
 
 async def test_resource_translation_preserves_private_defaults_and_applies_removals(opencode):

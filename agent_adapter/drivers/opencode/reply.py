@@ -70,18 +70,18 @@ def accumulate(state: dict, event: dict) -> None:
             usage[name] += value
 
 
-def result_for(control: dict, state: dict, attachments: list) -> Result:
-    result = Result(**control, attachments=[] if control["status"] == "cancelled" else attachments)
+def result_for(control: dict, state: dict) -> Result:
+    result = Result(**control)
     if result.status != "completed" or result.error:
-        return result.model_copy(update={"partial": bool(result.attachments)})
+        return result
     steps = state.get("steps", {})
     final = next(reversed(steps.values()), None) if steps else None
     usage = Usage.model_validate(state.get("usage", {}))
     if (state.get("execution") != "session.execution.succeeded" or final is None
             or final["finish"] in {None, "tool-calls", "error"}):
         return result.model_copy(update={"status": "failed", "error": "NATIVE_REPLY_INCOMPLETE",
-                                         "partial": bool(attachments), "usage": usage})
+                                         "usage": usage})
     content = "\n".join(final["texts"][key] for key in sorted(final["texts"], key=int))
-    error = None if content or attachments else "EMPTY_RESULT"
+    error = None if content else "EMPTY_RESULT"
     return result.model_copy(update={"content": content, "usage": usage, "error": error,
                                      "status": "failed" if error else "completed"})

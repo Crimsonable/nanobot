@@ -1,4 +1,6 @@
 """Code representation of the same public Agent protocol, not a second wire format."""
+import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -11,10 +13,39 @@ class Observation:
     checkpoint: dict
     events: list[AgentEvent] = field(default_factory=list)
     result: Result | None = None
+    # Published event containing the first nonempty root assistant text in this batch.
+    first_text_event_id: str | None = None
+
+
+class SessionChanges:
+    """Wake an execution when its native session or a discovered descendant changes."""
+
+    def __init__(self):
+        self.listeners: dict[asyncio.Event, set[str]] = {}
+
+    @contextmanager
+    def listen(self, root):
+        signal = asyncio.Event()
+        self.listeners[signal] = {root}
+        try:
+            yield signal
+        finally:
+            del self.listeners[signal]
+
+    def include_tree(self, root, tree):
+        for sessions in self.listeners.values():
+            if root in sessions:
+                sessions.update(item["id"] for item in tree)
+
+    def notify(self, session=None):
+        for signal, sessions in self.listeners.items():
+            if session is None or session in sessions:
+                signal.set()
 
 
 class AgentDriver(Protocol):
     capabilities: dict
+    changes: SessionChanges
 
     async def start(self) -> None: ...
     async def close(self) -> None: ...

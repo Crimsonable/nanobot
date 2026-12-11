@@ -10,7 +10,7 @@ import time
 import httpx
 from support import FakeNative
 
-from agent_adapter.drivers.base import Observation
+from agent_adapter.drivers.base import Observation, SessionChanges
 from agent_adapter.drivers.opencode.driver import OpenCodeDriver
 from agent_adapter.server import create_app
 from agent_backend.adapter_client import AdapterClient
@@ -37,6 +37,7 @@ class ReferenceDriver:
 
     def __init__(self, config, token="callback"):
         self.config = config
+        self.changes = SessionChanges()
         self.sessions, self.inputs, self.outputs = {}, {}, {}
         self.cancellations, self.calls = [], []
         self.available, self.active = True, False
@@ -72,9 +73,11 @@ class ReferenceDriver:
 
     async def submit(self, submit, checkpoint):
         self.inputs.setdefault(checkpoint["ticket"], submit.model_copy(deep=True))
+        self.active = True
 
     async def cancel(self, checkpoint):
         self.cancellations.append(checkpoint["ticket"])
+        self.active = False
 
     async def observe(self, submit, checkpoint):
         return copy.deepcopy(self.outputs.get(submit.request_id, Observation(checkpoint)))
@@ -200,6 +203,7 @@ class Harness(AdapterClient):
             )
         else:
             sid = row["submit"]["session_id"]
+            self.driver.active = not idle
             self.driver.sessions[sid].title = "Contract title"
             event = AgentEvent(
                 id=f"event-{rid}",
