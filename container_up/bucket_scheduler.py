@@ -60,6 +60,10 @@ class BucketScheduler:
         self.check_owner(bucket, identity)
         return bucket["behavior"] == self.config.bucket_for(identity.frontend_id).behavior
 
+    @staticmethod
+    def matches_endpoint(bucket: dict, endpoint: dict | None) -> bool:
+        return endpoint is not None and bucket["status"] == "running" and bucket.get("adapter") == endpoint
+
     def connected_buckets(self) -> list[str]:
         return [bucket["bucket_id"] for bucket in self.db.records("bucket")
                 if bucket.get("adapter") and bucket["status"] == "running"]
@@ -246,7 +250,8 @@ class BucketScheduler:
                 if endpoint:
                     self._update_bucket(bucket_id, adapter=endpoint)
                     try:
-                        if await (await self.client(bucket_id)).ready():
+                        if (await (await self.client(bucket_id)).ready()
+                                and self.db.get("bucket", bucket_id).get("adapter") == endpoint):
                             break
                     except httpx.HTTPError:
                         pass
@@ -283,9 +288,12 @@ class BucketScheduler:
                         continue  # Retry startup. A loss after yield is handled by the submitter.
                     if request_id:
                         request_stage(request_id, "bucket_ready", bucket_id=bucket_id, bucket_start=bucket_start)
-                    # The directory could have been replaced while the bucket started.
+                    # Both directory checks and Pod probes can yield to reconciliation.
+                    endpoint = self.db.get("bucket", bucket_id)["adapter"]
                     await file_io(prepare_directory, Path(workspace["path"]))
-                    yield binding
+                    if not self.matches_endpoint(self.db.get("bucket", bucket_id), endpoint):
+                        continue
+                    yield binding, endpoint
                     return
                 finally:
                     self.reservations[key] -= 1

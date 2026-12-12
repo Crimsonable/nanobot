@@ -124,6 +124,32 @@ async def test_full_original_bucket_routes_and_imports_history_before_new_input(
     assert len(service.pool.bindings(row["bucket_id"])) == 1
 
 
+@pytest.mark.parametrize("replace_source", [False, True])
+async def test_migration_probes_each_stable_bucket_once(migration, monkeypatch, replace_source):
+    service, business, source, target = migration
+    blocker = await fill_original_bucket(service)
+    manager = service.pool.manager
+    probes = AsyncMock(wraps=manager.endpoint)
+    monkeypatch.setattr(manager, "endpoint", probes)
+    original = source.session
+
+    async def session(sid):
+        info = await original(sid)
+        if replace_source:
+            endpoint = service.db.get("bucket", "a")["adapter"]
+            service.pool._update_bucket("a", adapter={**endpoint, "generation": "replacement"})
+        return info
+
+    monkeypatch.setattr(source, "session", session)
+    row = await service.submit("web", Inbound(user_id="alice", chat_id="chat", request_id="next", content="next"))
+    calls = [call.args[0] for call in probes.await_args_list]
+    assert calls.count("a") == (2 if replace_source else 1)
+    assert calls.count("b") == 1
+    assert row["admitted"] and target.submissions == [message_id(row)]
+    assert business.session_id in target.history and business.session_id not in source.history
+    assert set(source.history) == {blocker["submit"]["session_id"]}
+
+
 @pytest.mark.asyncio
 async def test_interrupted_transfer_keeps_target_when_original_bucket_frees_up(migration):
     service, business, source, target = migration

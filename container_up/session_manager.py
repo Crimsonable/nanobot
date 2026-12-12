@@ -55,7 +55,7 @@ class SessionManager:
         return released
 
     async def prepare(self, submit: Submit, target_bucket: str, workspace: Path,
-                      project_path: str | None = None) -> str:
+                      project_path: str | None = None, target_endpoint: dict | None = None) -> str:
         catalog = self.db.get("session", submit.session_key)
         existing = catalog is not None
         if existing:
@@ -79,9 +79,11 @@ class SessionManager:
         session_id, source_bucket = catalog["session_id"], catalog["bucket_id"]
         owner = submit.session_owner
         movement = self.db.get("migration", submit.session_key)
+        checked = {target_bucket: target_endpoint}
         if existing and not movement:
             if source_bucket != target_bucket:
                 await self.pool.ready(source_bucket, recover=True)
+                checked[source_bucket] = self.db.get("bucket", source_bucket)["adapter"]
             source = await self.pool.client(source_bucket)
             try:
                 info = await source.session(session_id)
@@ -99,14 +101,14 @@ class SessionManager:
                 if Path(info["workspace"]) != workspace:
                     raise PermissionError("session project directory mismatch")
         if source_bucket != target_bucket or movement:
-            await self.transfer(submit, catalog, target_bucket, workspace, movement)
+            await self.transfer(submit, catalog, target_bucket, workspace, movement, checked)
         client = await self.pool.client(target_bucket)
         await client.create_session(session_id, workspace, owner)
         if not catalog.get("provisioned"):
             self.db.put("session", submit.session_key, {**catalog, "bucket_id": target_bucket, "provisioned": True})
         return session_id
 
-    async def transfer(self, submit, catalog, target_bucket, workspace, movement):
+    async def transfer(self, submit, catalog, target_bucket, workspace, movement, checked):
         source_bucket, session_id = catalog["bucket_id"], catalog["session_id"]
         if movement is None:
             movement = {"source": source_bucket, "target": target_bucket, "step": "export"}
@@ -117,8 +119,12 @@ class SessionManager:
             self.pool.check_owner(self.db.get("bucket", bucket_id), submit.identity)
         path = self.config.state_root / "session-transfers" / (submit.session_key + ".json")
         with self.pool.hold(source_bucket), self.pool.hold(target_bucket):
-            await self.pool.ready(source_bucket, recover=True)
-            await self.pool.ready(target_bucket, recover=True)
+            # Reuse only probes from this placement. A resumed migration still
+            # checks its source, and a changed Pod must pass a new probe.
+            for bucket_id in (source_bucket, target_bucket):
+                bucket = self.db.get("bucket", bucket_id)
+                if not self.pool.matches_endpoint(bucket, checked.get(bucket_id)):
+                    await self.pool.ready(bucket_id, recover=True)
             source, target = await self.pool.client(source_bucket), await self.pool.client(target_bucket)
             if movement["step"] == "export":
                 if self.db.session_has_pending(catalog):

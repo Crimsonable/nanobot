@@ -486,6 +486,27 @@ async def test_each_stable_assignment_probes_once_and_rechecks_changed_generatio
     assert adapter.submissions.count(message_id(row)) == 1
 
 
+async def test_pod_change_during_workspace_check_reprobes_before_preparing_session(service, monkeypatch):
+    from container_up import bucket_scheduler
+
+    register_bucket(service, "a")
+    manager = service.pool.manager
+    endpoint = {"url": "http://a", "token": "test", "generation": "first"}
+    monkeypatch.setattr(manager, "endpoint", AsyncMock(side_effect=lambda *_: endpoint.copy()))
+    file_io = bucket_scheduler.file_io
+
+    async def replace_during_check(*args):
+        await file_io(*args)
+        endpoint["generation"] = "new"
+        service.pool._update_bucket("a", adapter=endpoint)
+
+    monkeypatch.setattr(bucket_scheduler, "file_io", replace_during_check)
+    monkeypatch.setattr(service.sessions, "prepare", AsyncMock(wraps=service.sessions.prepare))
+    row = await submit(service, "alice", "r")
+    assert row["admitted"] and manager.endpoint.await_count == 2
+    service.sessions.prepare.assert_awaited_once()
+
+
 async def test_uncertain_admission_refreshes_original_endpoint_before_retry(service, monkeypatch):
     register_bucket(service, "a")
     adapter = await service.pool.client("a")

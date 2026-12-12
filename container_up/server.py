@@ -131,14 +131,15 @@ class ControlService:
             preferred_bucket = None
             while True:
                 try:
-                    async with self.pool.assignment(identity, inbound.chat_id, preferred_bucket, request_id=request_id) as binding:
+                    async with self.pool.assignment(
+                        identity, inbound.chat_id, preferred_bucket, request_id=request_id
+                    ) as (binding, endpoint):
                         # Another identity may have claimed the ID during bucket startup.
                         if existing := self._existing_request(request_id, fingerprint):
                             return existing
                         bucket_id = binding["bucket_id"]
-                        endpoint = self.db.get("bucket", bucket_id)["adapter"]
                         workspace = Path(binding["workspace_path"])
-                        submit.session_id = await self.sessions.prepare(submit, bucket_id, workspace, project_path)
+                        submit.session_id = await self.sessions.prepare(submit, bucket_id, workspace, project_path, endpoint)
                         bucket = self.db.get("bucket", bucket_id)
                         if not self.pool.matches_mode(bucket, identity):
                             # Finish a recorded transfer before selecting the current mode's target.
@@ -149,7 +150,7 @@ class ControlService:
                             bucket = self.db.get("bucket", bucket_id)
                         # assignment() pins the checked Pod through admission. Re-prepare if
                         # reconciliation changed its generation during the session RPCs.
-                        if bucket["status"] != "running" or bucket.get("adapter") != endpoint:
+                        if not self.pool.matches_endpoint(bucket, endpoint):
                             continue
                         row = self.register(submit, binding, fingerprint, inbound.gateway_context)
                         try:
