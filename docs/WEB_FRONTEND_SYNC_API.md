@@ -325,6 +325,8 @@ Web 调用 `POST /inbound-sync/{frontend_id}` 并设置 `stream: true`，提交�
 
 已有请求使用 `GET /requests/{frontend_id}/{request_id}/events` 订阅，不再次提交请求。POST 携带 `Last-Event-ID` 时要求指定已有 request_id，同样只连接上游。请求归属由 CU 校验。
 
+原桶休眠后，查询历史请求或续传事件会自动唤醒原桶，首个读取可能需要等待 Pod 就绪。使用原来的请求编号和游标即可。返回内容来自已持久化的请求结果和事件，终态帧之后的游标返回空流。
+
 Gateway 逐字节转发上游响应体，包括事件名、id、data、注释心跳、retry 和未知扩展字段；不转换 JSON、不增加 gateway.start/session/result/error，不重编号、不存储事件、不自动重连或合成补偿事件。查询参数和 Last-Event-ID 直接传给上游，语义和错误由上游决定。
 
 SSE 外层事件名统一为 `adapter.event`（消息、工具等事件）、`adapter.session`（标题）、`adapter.result`（最终结果）。`adapter.event` 的 data 保留 `{id,type,properties}`，内层 `message.*`、`session.*`、permission/question 类型不变，所有现有事件和 delta 继续输出。前端监听 `adapter.event`，历史重放也使用该名称。

@@ -83,6 +83,19 @@ class BucketScheduler:
         bucket = self.db.get("bucket", bucket_id)
         return bucket if bucket and bucket["status"] in {"creating", "running", "draining"} else None
 
+    async def output_bucket(self, bucket_id: str) -> dict | None:
+        bucket = self.db.get("bucket", bucket_id)
+        if not bucket or bucket["status"] == "missing":
+            return None
+        if bucket["status"] in {"idle", "draining"}:
+            # Follow the request's original bucket through any in-progress retirement.
+            with self.hold(bucket_id):
+                await self.ready(bucket_id)
+            bucket = self.db.get("bucket", bucket_id)
+        if "native_idle_since" in bucket:
+            self.touch(bucket_id)
+        return bucket
+
     def bindings(self, bucket_id: str) -> list[dict]:
         return [b for b in self.db.records("binding") if b.get("bucket_id") == bucket_id]
 

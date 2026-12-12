@@ -57,8 +57,9 @@ class ControlClient:
     async def cancel(self, frontend, request_id):
         return await self.call("POST", f"/internal/requests/{quote(frontend, safe='')}/{quote(request_id, safe='')}/cancel")
 
-    async def bucket(self, bucket_id):
-        return await self.call("GET", f"/internal/buckets/{quote(bucket_id, safe='')}")
+    async def bucket(self, bucket_id, *, for_output=False):
+        return await self.call("GET", f"/internal/buckets/{quote(bucket_id, safe='')}",
+                               params={"for_output": True} if for_output else {})
 
     async def close(self):
         await self.http.aclose()

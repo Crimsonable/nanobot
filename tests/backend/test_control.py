@@ -122,6 +122,32 @@ def control(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_concurrent_output_reads_wait_for_retirement_and_wake_once(control):
+    service = control.state.service
+    pool = service.pool
+    bucket = service.db.get("bucket", "b")
+    service.db.put("bucket", "b", {**bucket, "status": "draining"})
+    stopped = pool.stopped.setdefault("b", asyncio.Event())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=control), base_url="http://cu") as http:
+        path = "/internal/buckets/b"
+        reads = [asyncio.create_task(http.get(path, params={"for_output": True})) for _ in range(4)]
+        async with asyncio.timeout(3):
+            while not pool.pins.get("b"):
+                await asyncio.sleep(0)
+        assert not pool.manager.created and not any(task.done() for task in reads)
+        service.db.put("bucket", "b", {**bucket, "status": "idle"})
+        assert (await http.get(path)).status_code == 404
+        stopped.set()
+        for response in await asyncio.gather(*reads):
+            assert response.status_code == 200 and response.json()["status"] == "running"
+        assert pool.manager.created == ["b"]
+        service.db.put("bucket", "b", {**bucket, "status": "idle"})
+        pool.manager.missing.add("b")
+        assert (await http.get(path, params={"for_output": True})).status_code == 404
+        assert pool.manager.created == ["b"] and not pool.pins["b"]
+
+
+@pytest.mark.asyncio
 async def test_native_admission_idempotency_and_result_ownership(control):
     service = control.state.service
     async with httpx.AsyncClient(

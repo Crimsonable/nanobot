@@ -305,8 +305,10 @@ class LocalControl:
             return await self.service.wait_admission(frontend, request_id)
         return self.service.request(frontend, request_id)
 
-    async def bucket(self, bucket_id):
-        return self.service.db.get("bucket", bucket_id)
+    async def bucket(self, bucket_id, *, for_output=False):
+        if for_output:
+            return await self.service.pool.output_bucket(bucket_id)
+        return self.service.pool.active_bucket(bucket_id)
 
     async def cancel(self, frontend, request_id):
         await self.service.cancel(request_id)

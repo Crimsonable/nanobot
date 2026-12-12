@@ -371,8 +371,13 @@ def create_app(config: ControlConfig) -> FastAPI:
         return service.db.get("request", request_id)
 
     @app.get("/internal/buckets/{bucket_id}")
-    async def bucket(bucket_id: str):
-        row = pool.active_bucket(bucket_id)
+    async def bucket(bucket_id: str, for_output: bool = False):
+        try:
+            row = await pool.output_bucket(bucket_id) if for_output else pool.active_bucket(bucket_id)
+        except BucketMissingError:
+            row = None
+        except (TimeoutError, httpx.HTTPError) as exc:
+            raise HTTPException(503, "bucket temporarily unavailable") from exc
         if not row:
             raise HTTPException(404, "bucket not registered")
         return row

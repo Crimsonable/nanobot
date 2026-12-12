@@ -17,7 +17,7 @@ class BackendGateway:
 
     async def client(self, bucket_id):
         async with self.client_locks.setdefault(bucket_id, asyncio.Lock()):
-            bucket = await self.service.control.bucket(bucket_id)
+            bucket = await self.service.control.bucket(bucket_id, for_output=True)
             endpoint = bucket.get("adapter")
             if not endpoint:
                 raise ConnectionError("bucket adapter endpoint not registered")

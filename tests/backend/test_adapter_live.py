@@ -117,6 +117,26 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path, caplog):
                     cursor = [line[4:] for line in response.text.splitlines() if line.startswith("id: ")][-1]
                     resumed = await http.get("/requests/web/r/events", headers={"Last-Event-ID": cursor})
                     assert resumed.status_code == 200 and resumed.content == b""
+                    committed = [f + b"\n\n" for f in original.content.split(b"\n\n") if f.startswith(b"id: ")]
+                    halfway = len(committed) // 2
+                    headers = {"Last-Event-ID": committed[halfway - 1].splitlines()[0][4:].decode()}
+                    calls_before = list(model_calls)
+                    for mode in ("snapshot", "get-stream", "post-stream"):
+                        old = service.db.get("bucket", "b")
+                        service.db.put("bucket", "b", {**old, "status": "idle", "adapter": None})
+                        service.pool.manager.ensure.reset_mock()
+                        if mode == "snapshot":
+                            queried = await http.get("/requests/web/r")
+                            assert queried.status_code == 200 and queried.json()["content"] == result["content"]
+                        else:
+                            if mode == "get-stream":
+                                queried = await http.get("/requests/web/r/events", headers=headers)
+                            else:
+                                queried = await http.post("/inbound-sync/web", headers=headers, json=body)
+                            assert queried.status_code == 200 and queried.content == b"".join(committed[halfway:])
+                        service.pool.manager.ensure.assert_awaited_once_with("b", "web", endpoint["token"], allow_create=False)
+                        assert service.db.get("bucket", "b")["status"] == "running"
+                    assert model_calls == calls_before
             client = AdapterClient(endpoint)
             first = await client.events("r")
             assert first["events"][-1]["event"] == "adapter.result"
