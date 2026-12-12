@@ -458,6 +458,55 @@ async def test_warm_submission_and_cancel_only_visit_the_current_session(service
     assert [b["chat_id"] for b in service.pool.bindings("a")] == ["other"]
 
 
+async def test_each_stable_assignment_probes_once_and_rechecks_changed_generation(service, monkeypatch):
+    register_bucket(service, "a")
+    manager = service.pool.manager
+    adapter = await service.pool.client("a")
+    endpoint = {"url": "http://a", "token": "test", "generation": "first"}
+    for obj, method in [(manager, "exists"), (adapter, "ready")]:
+        monkeypatch.setattr(obj, method, AsyncMock(wraps=getattr(obj, method)))
+    monkeypatch.setattr(manager, "endpoint", AsyncMock(side_effect=lambda *_: endpoint.copy()))
+    for i in (1, 2):
+        await submit(service, "alice", f"r{i}")
+        assert manager.exists.await_count == manager.endpoint.await_count == adapter.ready.await_count == i
+
+    prepare = service.sessions.prepare
+
+    async def replace_during_prepare(*args):
+        sid = await prepare(*args)
+        if endpoint["generation"] == "first":
+            endpoint["generation"] = "replacement"
+            service.pool._update_bucket("a", adapter=endpoint)
+        return sid
+
+    monkeypatch.setattr(service.sessions, "prepare", AsyncMock(side_effect=replace_during_prepare))
+    row = await submit(service, "alice", "r3")
+    assert service.sessions.prepare.await_count == 2
+    assert manager.endpoint.await_count == adapter.ready.await_count == 4
+    assert adapter.submissions.count(message_id(row)) == 1
+
+
+async def test_uncertain_admission_refreshes_original_endpoint_before_retry(service, monkeypatch):
+    register_bucket(service, "a")
+    adapter = await service.pool.client("a")
+    post = adapter.submit
+
+    async def lost_response(*args):
+        await post(*args)
+        raise httpx.ReadTimeout("acknowledgement lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(adapter, "submit", lost_response)
+        row = await submit(service, "alice", "lost")
+    assert not row.get("admitted")
+    endpoint = {"url": "http://replacement", "token": "test", "generation": "new"}
+    monkeypatch.setattr(service.pool.manager, "endpoint", AsyncMock(return_value=endpoint))
+    await service._recover_request(row)
+    assert service.db.get("bucket", "a")["adapter"] == endpoint
+    assert service.db.get("request", "lost")["admitted"]
+    assert adapter.submissions == [message_id(row)]  # Adapter already durably admitted it.
+
+
 @pytest.mark.asyncio
 async def test_missing_bucket_waits_for_old_writer_before_terminal(service):
     row = await submit(service, "alice", "r")

@@ -136,14 +136,19 @@ class ControlService:
                         if existing := self._existing_request(request_id, fingerprint):
                             return existing
                         bucket_id = binding["bucket_id"]
+                        endpoint = self.db.get("bucket", bucket_id)["adapter"]
                         workspace = Path(binding["workspace_path"])
                         register_workspace(self.config, self.db, identity, create=True)
                         submit.session_id = await self.sessions.prepare(submit, bucket_id, workspace, project_path)
-                        if not self.pool.matches_mode(self.db.get("bucket", bucket_id), identity):
+                        bucket = self.db.get("bucket", bucket_id)
+                        if not self.pool.matches_mode(bucket, identity):
                             # Finish a recorded transfer before selecting the current mode's target.
                             preferred_bucket = None
                             continue
-                        await self.pool.ready(bucket_id)
+                        # assignment() pins the checked Pod through admission. Re-prepare if
+                        # reconciliation changed its generation during the session RPCs.
+                        if bucket["status"] != "running" or bucket.get("adapter") != endpoint:
+                            continue
                         if inbound.model_override:
                             submit.model_config_ref = self.request_models.save(request_id, inbound.model_override)
                         row = self.register(submit, binding, fingerprint, inbound.gateway_context)
@@ -272,7 +277,13 @@ class ControlService:
         try:
             key = request_session_key(row)
             async with self.session_locks.setdefault(key, asyncio.Lock()):
-                await self._advance_request(self.db.get("request", rid), recover=True)
+                current = self.db.get("request", rid)
+                if not current.get("admitted") and not current.get("result") and not pending_cancellation(current):
+                    # A Pod may have been replaced after placement. Resolve the original
+                    # bucket again before retrying the same durable input ID.
+                    await self.pool.ready(current["bucket_id"])
+                    current = self.db.get("request", rid)
+                await self._advance_request(current, recover=True)
         except Exception:
             self.schedule_retry(rid)
             log.warning("adapter request recovery pending request_id=%s", rid, exc_info=True)
