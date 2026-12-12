@@ -10,6 +10,8 @@ from agent_adapter.drivers.opencode.transport import compact_uploads
 from agent_backend.models import digest
 from agent_backend.protocol import AgentEvent
 
+DELTAS = {"session.text.delta", "session.reasoning.delta"}
+
 
 @dataclass(frozen=True)
 class Turn:
@@ -42,6 +44,14 @@ class Turn:
         return {"outcome": "succeeded", "error": None}
 
 
+def _delta_part(event, projection):
+    data = event["data"]
+    category = event["type"].split(".")[1]
+    pid = part_id(f"{data['assistantMessageID']}:{category}:{data['ordinal']}")
+    part = projection.get("parts", {}).get(pid)
+    return part if part and part.get("time", {}).get("end") is None else None
+
+
 def _live_event_in_turn(event, turn, native, assistants, state, sessions):
     data = event.get("data", {})
     sid = data.get("sessionID")
@@ -56,12 +66,76 @@ def _live_event_in_turn(event, turn, native, assistants, state, sessions):
             return False
     if not lifecycle and event["created"] <= state.get("snapshot_through", {}).get(sid, -1):
         return False
-    if event["type"] in {"session.text.delta", "session.reasoning.delta"}:
-        category = event["type"].split(".")[1]
-        pid = part_id(f"{data['assistantMessageID']}:{category}:{data['ordinal']}")
-        part = state["projections"][sid].get("parts", {}).get(pid)
-        return bool(part and part.get("time", {}).get("end") is None)
+    if event["type"] in DELTAS:
+        return _delta_part(event, state["projections"][sid]) is not None
     return True
+
+
+def _emit(output, sid, event):
+    state = output.checkpoint
+    frames = translate(event, state["projections"][sid])
+    output.events.extend(AgentEvent.model_validate(frame) for frame in frames)
+    if (sid == state["native"]["session_id"] and output.first_text_event_id is None
+            and event["type"] in {"session.text.delta", "session.text.ended"}):
+        text = event["data"].get("delta") or event["data"].get("text")
+        if frames and text and not text.isspace():
+            output.first_text_event_id = frames[0]["id"]
+
+
+def track_stream(checkpoint, cursor, turn, timelines):
+    """Remember membership even for idle children so their next lifecycle event reconciles."""
+    sessions = {}
+    for sid, timeline in timelines.items():
+        last = timeline[-1] if timeline else None
+        active = last and last["type"] == "assistant" and last["time"].get("completed") is None
+        sessions[sid] = last["id"] if active else None
+    if any(sessions.values()):
+        checkpoint["stream"] = {**cursor, "sessions": sessions, "start": turn.start}
+
+
+def project_deltas(checkpoint, events):
+    """Only advance open parts of assistants verified by the last native snapshot."""
+    cursor = checkpoint.get("stream")
+    if not cursor:
+        return None
+    tail = events.since(cursor)
+    if not tail:
+        return None
+    # Copy only the parts we change. A failed commit must leave the caller's state
+    # and its read position intact so the same events can be projected again.
+    projections = checkpoint["projections"].copy()
+    state = {**checkpoint, "projections": projections}
+    output = Observation(checkpoint=state)
+    seen = set(checkpoint["seen"])
+    for event in tail:
+        data = event.get("data") or {}
+        sid = data.get("sessionID")
+        if not sid or data.get("parentID") in cursor["sessions"]:
+            return None
+        if sid not in cursor["sessions"]:
+            continue
+        if (event["type"] not in DELTAS or not cursor["sessions"][sid]
+                or data.get("assistantMessageID") != cursor["sessions"][sid]
+                or event["created"] < cursor["start"]
+                or event["created"] <= state["snapshot_through"][sid]
+                or (data.get("inboxID") and data["inboxID"] != state["native"]["message_id"])):
+            return None
+        if event["id"] in seen:
+            continue
+        projection = projections[sid]
+        part = _delta_part(event, projection)
+        if not part:
+            return None
+        if projection is checkpoint["projections"][sid]:
+            projections[sid] = {**projection, "parts": projection["parts"].copy()}
+        projections[sid]["parts"][part["id"]] = part.copy()
+        _emit(output, sid, event)
+        seen.add(event["id"])
+    if not output.events:
+        return None
+    state["stream"] = {**cursor, "position": events.position}
+    state["seen"] = sorted(seen)
+    return output
 
 
 def project_observation(request_id, checkpoint, turn, tree, timelines, live_events, *, settled):
@@ -86,14 +160,8 @@ def project_observation(request_id, checkpoint, turn, tree, timelines, live_even
     def ingest(sid, event):
         if event["id"] in seen:
             return
-        projection = projections[sid]
-        projection["directory"] = tree[0]["location"]["directory"]
-        frames = translate(event, projection)
-        output.events.extend(AgentEvent.model_validate(frame) for frame in frames)
-        if sid == root and output.first_text_event_id is None and event["type"] in {"session.text.delta", "session.text.ended"}:
-            text = event["data"].get("delta") or event["data"].get("text")
-            if frames and text and not text.isspace():
-                output.first_text_event_id = frames[0]["id"]
+        projections[sid]["directory"] = tree[0]["location"]["directory"]
+        _emit(output, sid, event)
         seen.add(event["id"])
         accepted.append(event)
 
@@ -105,7 +173,7 @@ def project_observation(request_id, checkpoint, turn, tree, timelines, live_even
     reply = {}
     for sid, timeline in timelines.items():
         for event in snapshot_events(sid, timeline):
-            if sid == root:
+            if settled and sid == root:
                 accumulate(reply, event)
             ingest(sid, event)
         through = max((m["time"].get("completed", m["time"]["created"] if m["type"] == "idle" else -1)

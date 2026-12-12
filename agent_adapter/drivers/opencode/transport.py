@@ -1,6 +1,52 @@
 """Native SSE framing and message access private to the OpenCode driver."""
 import json
+import time
+from collections import deque
+from itertools import islice
 from urllib.parse import quote
+from uuid import uuid4
+
+RECONCILE_STREAM_SECONDS = 2
+
+
+class NativeEvents:
+    """Bounded SSE history shared by independent, transactionally checkpointed readers."""
+
+    def __init__(self, capacity=4096):
+        self._events = deque(maxlen=capacity)
+        self.position = 0
+        self.invalidate()
+
+    def invalidate(self):
+        # Keep buffered events for full projection, but never trust offsets across a gap.
+        self.epoch = uuid4().hex
+
+    def append(self, event):
+        self._events.append(event)
+        self.position += 1
+
+    def extend(self, events):
+        for event in events:
+            self.append(event)
+
+    def __iter__(self):
+        return iter(self._events)
+
+    def __len__(self):
+        return len(self._events)
+
+    def cursor(self):
+        return {"epoch": self.epoch, "position": self.position, "checked": time.monotonic()}
+
+    def since(self, cursor):
+        """An empty or invalid tail always falls back to a native snapshot."""
+        count = self.position - cursor["position"]
+        if (cursor["epoch"] != self.epoch or not 0 < count <= len(self)
+                or time.monotonic() - cursor["checked"] >= RECONCILE_STREAM_SECONDS):
+            return []
+        tail = list(islice(reversed(self._events), count))
+        tail.reverse()
+        return tail
 
 
 def compact_uploads(value):

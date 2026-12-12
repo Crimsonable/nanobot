@@ -1,6 +1,7 @@
 """Cross-version native history and request-local replay after losing a bucket process."""
 import asyncio
 import json
+import logging
 import os
 import signal
 import sys
@@ -51,6 +52,64 @@ async def frames(client, rid, after=0):
                                      headers={"Last-Event-ID": str(after)}, timeout=45)
     response.raise_for_status()
     return [block for block in response.content.split(b"\n\n") if block.startswith(b"id: ")]
+
+
+async def test_streaming_native_deltas_do_not_fetch_history_per_chunk(tmp_path):
+    listen = port()
+    config = bucket(tmp_path, listen)
+    workspace = config.workspace_root / "web/alice"
+    workspace.mkdir(parents=True)
+    model, delivered = FastAPI(), asyncio.Queue()
+    chunks = [f"chunk-{i} " for i in range(12)]
+    history_reads = []
+
+    @model.post("/v1/chat/completions")
+    async def complete(request: Request):
+        body = await request.json()
+
+        async def stream():
+            first, last = provider_events("openai-compatible", body["model"])
+            if body.get("tools"):
+                for text in chunks:
+                    first["choices"][0]["delta"]["content"] = text
+                    yield "data: " + json.dumps(first) + "\n\n"
+                    # Require a separate observer pass for every chunk, independent of CPU speed.
+                    await asyncio.wait_for(delivered.get(), 10)
+            else:
+                yield "data: " + json.dumps(first) + "\n\n"
+            yield "data: " + json.dumps(last) + "\n\ndata: [DONE]\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    item = request_for(uid("ses_"), "stream chunks")
+
+    async def count_history(request):
+        if request.url.path == f"/api/session/{item.session_id}/message":
+            history_reads.append(request.url.path)
+
+    async with running(model, listen), native_process(config) as (native, endpoint):
+        native.http.event_hooks["request"].append(count_history)
+        client = AdapterClient(endpoint)
+        try:
+            await client.create_session(item.session_id, workspace, item.session_owner)
+            await client.submit(item.model_dump(mode="json"))
+            observed, reads = [], []
+            async with client.http.stream("GET", f"/v1/requests/{item.request_id}/events/stream", timeout=30) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    payload = json.loads(line[6:])
+                    if payload.get("type") == "message.part.delta":
+                        observed.append(payload["properties"]["delta"])
+                        reads.append(len(history_reads))
+                        delivered.put_nowait(None)
+            assert observed == chunks
+            logging.getLogger(__name__).info("Native history reads at each delivered chunk: %s", reads)
+            assert reads[-1] - reads[0] < len(chunks) - 1, reads
+            assert (await client.snapshot(item.request_id)).result.content == "".join(chunks)
+        finally:
+            await client.close()
 
 
 @pytest.mark.skipif(not os.getenv("OPENCODE_LEGACY_TEST_BINARY"), reason="requires the historical 2.3.2 binary")

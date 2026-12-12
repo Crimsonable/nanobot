@@ -8,7 +8,6 @@ import os
 import secrets
 import signal
 import time
-from collections import deque
 from pathlib import Path
 
 import httpx
@@ -18,8 +17,13 @@ from agent_adapter.drivers.base import Observation, SessionChanges
 from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.history import history_at_workspace, verify_history
 from agent_adapter.drivers.opencode.logger import SessionLogger
-from agent_adapter.drivers.opencode.observation import Turn, project_observation
-from agent_adapter.drivers.opencode.transport import messages, sse
+from agent_adapter.drivers.opencode.observation import (
+    Turn,
+    project_deltas,
+    project_observation,
+    track_stream,
+)
+from agent_adapter.drivers.opencode.transport import NativeEvents, messages, sse
 from agent_backend.models import Result, StrictModel, Submit, digest
 from agent_backend.protocol import ProtocolError, Resources, SessionArchive, SessionInfo
 
@@ -84,7 +88,7 @@ class OpenCodeDriver:
         self.native = native or OpenCode({"url": f"http://127.0.0.1:{self.options.port}", "password": self.password})
         self.external_native = native is not None
         self.process = self.live_task = None
-        self.events = deque(maxlen=4096)
+        self.events = NativeEvents()
         self.changes = SessionChanges()
         self.question_timers: dict[tuple[str, str], asyncio.TimerHandle] = {}
         self.config_hash = None
@@ -197,6 +201,7 @@ class OpenCodeDriver:
                     connected = False
                     async for event in sse(response):
                         if not connected:
+                            self.events.invalidate()
                             self.changes.notify()  # Reconcile durable history across a stream gap.
                             connected = True
                         if event["type"] in {"server.connected", "server.heartbeat"}:
@@ -214,6 +219,7 @@ class OpenCodeDriver:
                         self.changes.notify(session)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 log.warning("engine event stream reconnecting")
+            self.events.invalidate()
             await asyncio.sleep(1)
 
     async def busy(self):
@@ -290,6 +296,7 @@ class OpenCodeDriver:
 
     async def cancel(self, checkpoint):
         await self.native.cancel_input(checkpoint["native"])
+        self.events.invalidate()  # Cancellation must reconcile the final native outcome.
 
     async def _waiting(self, submit, checkpoint):
         """A queued input has no timeline. Never replay history just to wait for it."""
@@ -328,8 +335,14 @@ class OpenCodeDriver:
         return True
 
     async def observe(self, submit: Submit, checkpoint):
+        if delta := project_deltas(checkpoint, self.events):
+            return delta
+        # Capture before the first await. Lifecycle changes during reconciliation
+        # must be considered again, even if the older history did not contain them.
+        cursor = self.events.cursor()
         # Queue and idle bookkeeping only replace top-level fields.
         checkpoint = checkpoint.copy()
+        checkpoint.pop("stream", None)
         native = checkpoint["native"]
         root = native["session_id"]
         if "projections" not in checkpoint and await self._waiting(submit, checkpoint):
@@ -346,6 +359,7 @@ class OpenCodeDriver:
         tree = await self.native.tree(root)
         self.changes.include_tree(root, tree)
         settled = turn.has_next
+        streaming = False
         if not settled:
             # Queued later inputs do not keep a completed/interrupted turn open.
             inactive = await self.native.idle(tree, ignore_inbox=root)
@@ -355,6 +369,7 @@ class OpenCodeDriver:
             settled = inactive and (explicit_end or self._inactive(checkpoint, digest(turn.messages), True))
             if not inactive:
                 self._inactive(checkpoint, "", False)
+                streaming = True
             if settled:
                 # Jobs can change session resources while idle() is being checked.
                 tree = await self.native.tree(root)
@@ -373,6 +388,8 @@ class OpenCodeDriver:
             await self._resolve_questions(submit, timelines)
         output, accepted = project_observation(submit.request_id, checkpoint, turn, tree,
                                                timelines, live_events, settled=settled)
+        if streaming and not any(sid in timelines for sid, _ in self.question_timers):
+            track_stream(output.checkpoint, cursor, turn, timelines)
         owner = {**submit.identity.model_dump(), "chat_id": submit.chat_id}
         for event in accepted:
             if line := self.logger.format(event, owner):
