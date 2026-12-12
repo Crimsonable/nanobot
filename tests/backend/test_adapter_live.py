@@ -12,7 +12,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
-from test_native_buckets_live import Channels, native_process, port, running
+from test_native_buckets_live import native_process, port, running
 from test_request_model_live import provider_events
 
 from agent_backend.adapter_client import AdapterClient
@@ -78,9 +78,9 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path, caplog):
     cu = control_app(control)
     service = cu.state.service
     gw = gateway_app(control, GatewaySettings(state_root=tmp_path / "gw",
-        control_url=f"http://127.0.0.1:{cu_port}"), Channels())
+        control_url=f"http://127.0.0.1:{cu_port}"))
     uploaded = []
-    gw.state.service.artifacts.client = lambda _: SimpleNamespace(
+    gw.state.service.channels.parser("web", "web").storage_client = lambda _: SimpleNamespace(
         upload_fileobj=lambda stream, *args, **kwargs: uploaded.append(stream.read()))
     async with running(model, model_port):
         async with native_process(config) as (_, endpoint):

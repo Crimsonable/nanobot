@@ -15,7 +15,6 @@ from agent_backend.cancellation import is_cancel_command, pending_cancellation, 
 from agent_backend.config import ControlConfig
 from agent_backend.http_errors import install_http_errors
 from agent_backend.ingress import Inbound
-from agent_backend.journal import Journal
 from agent_backend.models import (
     ExecutionStatus,
     Identity,
@@ -33,6 +32,7 @@ from agent_backend.workspace_models import WorkspaceError
 from agent_backend.workspaces import workspace_path
 from container_up.bucket_manager import BucketMissingError
 from container_up.bucket_scheduler import BucketScheduler
+from container_up.journal import ControlJournal
 from container_up.session_manager import SessionManager
 from container_up.workspace_registry import register_workspace
 
@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 class ControlService:
     def __init__(self, config: ControlConfig):
         self.config = config
-        self.db = Journal(config.state_root / "control.sqlite")
+        self.db = ControlJournal(config.state_root / "control.sqlite")
         if any(r.get("protocol_version") != PROTOCOL_VERSION for r in self.db.pending_requests()):
             self.db.close()
             raise RuntimeError("in-flight requests use an older protocol; drain with the old release before upgrading")
@@ -266,9 +266,8 @@ class ControlService:
 
     async def collect_bucket_results(self, bucket_id):
         """Collect durable terminal results before stopping an idle instance, even after lost callbacks."""
-        for row in self.db.pending_requests():
-            if row["bucket_id"] == bucket_id and row.get("admitted"):
-                await self.observe(row)
+        for row in self.db.pending_in_bucket(bucket_id, admitted_only=True):
+            await self.observe(row)
 
     async def _recover_request(self, row):
         rid = row["request_id"]

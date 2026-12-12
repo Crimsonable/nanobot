@@ -61,17 +61,6 @@ async def native_process(config, password="test-password"):
         yield app.state.service.driver.native, {"url": f"http://127.0.0.1:{config.adapter.port}", "token": password}
 
 
-class Channels:
-    async def start(self, dispatch):
-        pass
-
-    async def stop(self):
-        pass
-
-    async def deliver(self, row, result):
-        pass
-
-
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     sys.platform != "linux" or not os.environ.get("OPENCODE_TEST_BINARY"),
@@ -141,8 +130,8 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
     gw = gateway_app(
         control,
         GatewaySettings(state_root=tmp_path / "gw", control_url=f"http://127.0.0.1:{cu_port}"),
-        Channels(),
     )
+    gw.state.service.channels.deliver = AsyncMock()
     service = cu.state.service
     uploaded = []
 

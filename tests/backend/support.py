@@ -172,6 +172,10 @@ class FakeManager:
         self.fail_start = self.fail_stop = False
         self.natives = {}
 
+    async def close(self):
+        for native in self.natives.values():
+            await native.close()
+
     async def exists(self, bucket_id, frontend_id):
         return bucket_id not in self.missing
 

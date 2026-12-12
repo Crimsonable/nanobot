@@ -10,7 +10,7 @@ from typing import Any
 
 
 # Missing, null and empty result objects all represent pending work.
-_PENDING_REQUEST = "kind='request' AND COALESCE(json_extract(value, '$.result'), '{}') = '{}'"
+PENDING_REQUEST = "kind='request' AND COALESCE(json_extract(value, '$.result'), '{}') = '{}'"
 
 
 class Journal:
@@ -42,7 +42,7 @@ class Journal:
             CREATE TABLE IF NOT EXISTS inbox (
                 peer TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(peer,event_id));
         """)
-        self.db.execute(f"CREATE INDEX IF NOT EXISTS pending_requests ON records(kind) WHERE {_PENDING_REQUEST}")
+        self.db.execute(f"CREATE INDEX IF NOT EXISTS pending_requests ON records(kind) WHERE {PENDING_REQUEST}")
 
     @contextmanager
     def transaction(self):
@@ -81,10 +81,10 @@ class Journal:
 
     def pending_requests(self) -> list[dict]:
         return [json.loads(row[0]) for row in self.db.execute(
-            f"SELECT value FROM records WHERE {_PENDING_REQUEST} ORDER BY rowid")]
+            f"SELECT value FROM records WHERE {PENDING_REQUEST} ORDER BY rowid")]
 
     def pending_request_count(self) -> int:
-        return self.db.execute(f"SELECT COUNT(*) FROM records WHERE {_PENDING_REQUEST}").fetchone()[0]
+        return self.db.execute(f"SELECT COUNT(*) FROM records WHERE {PENDING_REQUEST}").fetchone()[0]
 
     def delete(self, kind: str, key: str) -> None:
         self.db.execute("DELETE FROM records WHERE kind=? AND key=?", (kind, key))

@@ -18,20 +18,20 @@ from agent_backend.config import (
     bucket_name_prefix,
     individual_bucket_id,
 )
-from agent_backend.journal import Journal
 from agent_backend.logging_config import request_stage
 from agent_backend.models import Identity, request_session_key, session_key
 from agent_backend.adapter_client import AdapterClient
 from agent_backend.session_history import SessionBusyError
 from agent_backend.workspaces import workspace_path
 from container_up.bucket_manager import BucketManager, BucketMissingError
+from container_up.journal import ControlJournal
 from container_up.workspace_registry import register_workspace
 
 log = logging.getLogger(__name__)
 
 
 class BucketScheduler:
-    def __init__(self, config: ControlConfig, db: Journal, interrupt_requests: Callable[[str], None], collect_results=None):
+    def __init__(self, config: ControlConfig, db: ControlJournal, interrupt_requests: Callable[[str], None], collect_results=None):
         self.config = config
         self.db = db
         self.clients: dict[str, tuple[dict, AdapterClient]] = {}
@@ -73,8 +73,11 @@ class BucketScheduler:
         return current[1]
 
     async def close(self):
-        for _, client in self.clients.values():
-            await client.close()
+        try:
+            for _, client in self.clients.values():
+                await client.close()
+        finally:
+            await self.manager.close()
 
     def active_bucket(self, bucket_id: str) -> dict | None:
         bucket = self.db.get("bucket", bucket_id)
@@ -83,16 +86,14 @@ class BucketScheduler:
     def bindings(self, bucket_id: str) -> list[dict]:
         return [b for b in self.db.records("binding") if b.get("bucket_id") == bucket_id]
 
-    def busy(self, bucket_id: str) -> bool:
+    def busy(self, bucket_id: str, *, awaiting_admission_only=False) -> bool:
         return bool(self.pins.get(bucket_id) or any(
-            bucket_id in (m["source"], m["target"]) for m in self.db.records("migration")) or any(
-            r["bucket_id"] == bucket_id for r in self.db.pending_requests()))
+            bucket_id in (m["source"], m["target"]) for m in self.db.records("migration"))
+            or self.db.bucket_has_pending(bucket_id, awaiting_admission_only=awaiting_admission_only))
 
     def protected(self, bucket_id: str) -> bool:
         """Protect placement, migration and the handoff; native execution owns all later work."""
-        return bool(self.pins.get(bucket_id) or any(
-            bucket_id in (m["source"], m["target"]) for m in self.db.records("migration")) or any(
-            r["bucket_id"] == bucket_id and not r.get("admitted") for r in self.db.pending_requests()))
+        return self.busy(bucket_id, awaiting_admission_only=True)
 
     @contextmanager
     def hold(self, bucket_id: str):

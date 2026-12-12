@@ -1,3 +1,5 @@
+import asyncio
+import ssl
 from collections import deque
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -16,6 +18,65 @@ BUCKET = "opencode-bucket-web-test-0123456789ab"
 def manager(monkeypatch):
     monkeypatch.setattr("container_up.bucket_manager.asyncio.sleep", AsyncMock())
     return BucketManager(load_frontends(EXAMPLE).frontend("web-test").control_config())
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+async def test_kubernetes_connection_reuse_and_credential_rotation(manager, monkeypatch, tmp_path, in_flight):
+    token, ca = tmp_path / "token", tmp_path / "ca.pem"
+    manager.pool.token_file, manager.pool.ca_file = token, ca
+    token.write_text("first-token")
+    ca.write_text("first-ca")
+    started, finish = asyncio.Event(), asyncio.Event()
+    clients, requests = [], []
+    make_client = httpx.AsyncClient
+
+    async def handle(request):
+        requests.append(request.headers["Authorization"])
+        if request.url.path == "/slow":
+            started.set()
+            await finish.wait()
+        return httpx.Response(200)
+
+    def context(*, cadata):
+        if cadata == "bad-ca":
+            raise ValueError("unreadable CA")
+        return cadata
+
+    def client(*, base_url, verify, timeout, trust_env, limits):
+        assert timeout == 30 and not trust_env
+        assert limits.max_connections is None
+        http = make_client(base_url=base_url, transport=httpx.MockTransport(handle))
+        clients.append((verify, http))
+        return http
+
+    monkeypatch.setattr("container_up.bucket_manager.ssl.create_default_context", context)
+    monkeypatch.setattr("container_up.bucket_manager.httpx.AsyncClient", client)
+    await manager.request("GET", "/first")
+    token.write_text("second-token")
+    await manager.request("GET", "/second")
+    assert len(clients) == 1 and requests == ["Bearer first-token", "Bearer second-token"]
+    old = clients[0][1]
+    if in_flight:
+        slow = asyncio.create_task(manager.request("GET", "/slow"))
+        await started.wait()
+    try:
+        ca.write_text("")
+        with pytest.raises(ssl.SSLError, match="empty Kubernetes CA"):
+            await manager.request("GET", "/empty")
+        ca.write_text("bad-ca")
+        with pytest.raises(ValueError, match="unreadable CA"):
+            await manager.request("GET", "/invalid")
+        assert len(requests) == 2 + int(in_flight)
+        ca.write_text("second-ca")
+        await manager.request("GET", "/rotated")
+        assert [cert for cert, _ in clients] == ["first-ca", "second-ca"]
+        assert old.is_closed == (not in_flight)
+    finally:
+        finish.set()
+        if in_flight:
+            await slow
+        await manager.close()
+    assert all(http.is_closed for _, http in clients)
 
 
 def deployment(manager, version):

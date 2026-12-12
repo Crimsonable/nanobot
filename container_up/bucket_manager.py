@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ssl
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 import httpx
@@ -24,6 +25,13 @@ class BucketMissingError(RuntimeError):
     pass
 
 
+@dataclass
+class _APIConnectionPool:
+    ca: str
+    http: httpx.AsyncClient
+    active: int = 0
+
+
 class BucketManager:
     _WRITE_ATTEMPTS = 5
 
@@ -31,6 +39,7 @@ class BucketManager:
         self.config = config
         self.pool = config.bucket_pool
         self.db = db
+        self._api: _APIConnectionPool | None = None
 
     def runtime(self, bucket_id: str, frontend_id: str) -> BucketConfig:
         bucket = self.db.get("bucket", bucket_id) if self.db else None
@@ -68,15 +77,37 @@ class BucketManager:
             directory.mkdir(parents=True, exist_ok=True)
 
     async def request(self, method: str, path: str, **kwargs):
-        # Read the projected token on every call so Kubernetes token rotation works.
-        context = ssl.create_default_context(cafile=str(self.pool.ca_file))
-        async with httpx.AsyncClient(base_url=self.pool.api_url, verify=context, timeout=30,
-                                     trust_env=False) as client:
-            response = await client.request(method, path, headers={
-                "Authorization": "Bearer " + self.pool.token_file.read_text().strip()}, **kwargs)
+        # Projected credentials can rotate independently. Never store the token on the client.
+        token = self.pool.token_file.read_text().strip()
+        ca = self.pool.ca_file.read_text(encoding="ascii")
+        previous = self._api
+        if previous is None or previous.ca != ca:
+            if not ca:  # An empty cadata argument would silently select the system trust store.
+                raise ssl.SSLError("empty Kubernetes CA bundle")
+            context = ssl.create_default_context(cadata=ca)
+            # Bound idle sockets without imposing a new admission limit during recovery.
+            self._api = _APIConnectionPool(ca, httpx.AsyncClient(
+                base_url=self.pool.api_url, verify=context, timeout=30, trust_env=False,
+                limits=httpx.Limits(max_connections=None, max_keepalive_connections=20)))
+        pool = self._api
+        pool.active += 1
+        try:
+            if previous is not None and previous is not pool and not previous.active:
+                await previous.http.aclose()
+            response = await pool.http.request(method, path, headers={"Authorization": "Bearer " + token}, **kwargs)
+        finally:
+            # A rotated pool may still be serving requests that started with the old CA.
+            pool.active -= 1
+            if pool is not self._api and not pool.active:
+                await pool.http.aclose()
         if response.status_code not in {404, 409}:
             response.raise_for_status()
         return response
+
+    async def close(self):
+        pool, self._api = self._api, None
+        if pool is not None and not pool.active:
+            await pool.http.aclose()
 
     def deployment(self, bucket_id: str, frontend_id: str, password: str, *, runtime=None) -> dict:
         if frontend_id not in self.config.frontends:

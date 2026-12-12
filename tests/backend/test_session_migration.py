@@ -9,9 +9,9 @@ from support import register_bucket, message_id
 
 from agent_backend.config import ControlConfig
 from agent_backend.ingress import Inbound
-from agent_backend.journal import Journal
 from agent_backend.models import ExecutionStatus, Submit
 from agent_backend.session_history import SessionBusyError
+from container_up.journal import ControlJournal
 from container_up.server import ControlService
 from container_up.session_manager import SessionManager
 
@@ -167,7 +167,7 @@ async def test_lost_http_reply_restarts_transfer_without_losing_history(migratio
     assert service.db.records("migration") and service.pool.busy("a") and service.pool.busy("b")
     setattr(object_, method, original)
     service.db.close()
-    service.db = Journal(service.config.state_root / "control.sqlite")
+    service.db = ControlJournal(service.config.state_root / "control.sqlite")
     service.pool.db = service.db
     service.sessions = SessionManager(service.config, service.db, service.pool)
     await move(migration)

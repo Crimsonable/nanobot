@@ -11,8 +11,8 @@ from support import configure_pool
 
 from agent_backend.config import BucketSettings, ControlConfig, individual_bucket_id
 from agent_backend.ingress import Inbound
-from agent_backend.journal import Journal
 from agent_backend.models import ExecutionStatus, Identity, Submit
+from container_up.journal import ControlJournal
 from container_up.server import ControlService
 from container_up.session_manager import SessionManager
 
@@ -157,7 +157,7 @@ async def test_user_bucket_survives_idle_restart_and_missing_deployment(service,
     await service.pool.sweep()
     assert service.pool.manager.scaled == [(bid, 0)]
     service.db.close()
-    service.db = Journal(service.config.state_root / "control.sqlite")
+    service.db = ControlJournal(service.config.state_root / "control.sqlite")
     service.pool.db = service.db
     service.sessions = SessionManager(service.config, service.db, service.pool)
     if missing:

@@ -9,16 +9,16 @@ from pathlib import Path
 import httpx
 
 from agent_backend.config import ControlConfig
-from agent_backend.journal import Journal
 from agent_backend.models import BUCKET_INTERRUPTED, ExecutionStatus, Submit, request_session_key, uid
 from agent_backend.protocol import SessionArchive
 from agent_backend.session_history import SessionBusyError
 from agent_backend.workspace_access import check_project_directory
 from agent_backend.workspace_models import WorkspaceError
+from container_up.journal import ControlJournal
 
 
 class SessionManager:
-    def __init__(self, config: ControlConfig, db: Journal, pool):
+    def __init__(self, config: ControlConfig, db: ControlJournal, pool):
         self.config, self.db, self.pool = config, db, pool
 
     def finish(self, row: dict, result: ExecutionStatus) -> str:
@@ -28,10 +28,9 @@ class SessionManager:
 
     def interrupt_requests(self, bucket_id: str) -> set[str]:
         released = set()
-        for row in self.db.pending_requests():
-            if row["bucket_id"] == bucket_id:
-                released.add(self.finish(row, ExecutionStatus(request_id=row["request_id"],
-                    status="failed", error=BUCKET_INTERRUPTED)))
+        for row in self.db.pending_in_bucket(bucket_id):
+            released.add(self.finish(row, ExecutionStatus(request_id=row["request_id"],
+                status="failed", error=BUCKET_INTERRUPTED)))
         return released
 
     async def prepare(self, submit: Submit, target_bucket: str, workspace: Path,

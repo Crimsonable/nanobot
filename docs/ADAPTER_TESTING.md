@@ -92,3 +92,9 @@ OPENCODE_TEST_BINARY=/absolute/path/to/opencode python -m pytest tests -m live -
 ```
 
 仍需部署验收的边界：真实 Kubernetes/NFS/对象存储故障、各渠道远端 API、真实模型行为、长时间压力与多进程崩溃，不由内存 transport 或本地模型测试替代。另两个可选 MCP 项目保留各自测试入口，不混入主 Adapter 的契约计数。
+
+## CU 性能对比
+
+在装有 OpenSSL 的 Linux 开发机上，从仓库根目录运行 `python -m scripts.benchmark_control`。脚本在临时目录创建证书和状态库，向本机 HTTPS 服务连续请求 100 次，记录连接数及包含首次握手的请求耗时。然后在 100 条和 1,000 条未完成请求下各判断空桶 200 次，每条请求正文为 2 KiB。
+
+比较两个版本时，在相同环境中运行同一份脚本，分别比较 P50、P95 和连接数。线上首段文字和最终回复耗时仍用 `scripts/request_latency.py` 按冷桶、热桶分别汇总。
