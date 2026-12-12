@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from agent_backend.config import ControlConfig
+from agent_backend.file_io import file_io
 from agent_backend.models import (
     BUCKET_INTERRUPTED,
     ExecutionStatus,
@@ -21,6 +22,20 @@ from agent_backend.session_history import SessionBusyError
 from agent_backend.workspace_access import check_project_directory
 from agent_backend.workspace_models import WorkspaceError
 from container_up.journal import ControlJournal
+
+
+def _write_archive(path: Path, archive: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(archive, stream, ensure_ascii=False)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
+def _read_archive(path: Path) -> dict:
+    return SessionArchive.model_validate_json(path.read_bytes()).model_dump(mode="json")
 
 
 class SessionManager:
@@ -116,16 +131,10 @@ class SessionManager:
                         self.db.delete("migration", submit.session_key)
                         raise SessionBusyError(source_bucket) from exc
                     raise
-                path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = path.with_suffix(".tmp")
-                with temporary.open("w", encoding="utf-8") as stream:
-                    json.dump(archive, stream, ensure_ascii=False)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                temporary.replace(path)
+                await file_io(_write_archive, path, archive)
                 movement = {**movement, "step": "import"}
                 self.db.put("migration", submit.session_key, movement)
-            archive = SessionArchive.model_validate_json(path.read_text(encoding="utf-8")).model_dump(mode="json")
+            archive = await asyncio.to_thread(_read_archive, path)
             if archive["session_id"] != session_id or archive["owner"] != submit.session_owner:
                 raise PermissionError("session archive ownership mismatch")
             await target.import_session(archive, workspace)
@@ -137,4 +146,4 @@ class SessionManager:
             with self.db.transaction():
                 self.db.put("session", submit.session_key, {**catalog, "bucket_id": target_bucket, "provisioned": True})
                 self.db.delete("migration", submit.session_key)
-            path.unlink(missing_ok=True)
+            await file_io(path.unlink, missing_ok=True)

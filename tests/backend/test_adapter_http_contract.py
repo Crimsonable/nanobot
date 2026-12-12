@@ -148,17 +148,17 @@ async def test_resource_override_persists_and_takes_precedence_over_file(adapter
     h = adapter
     path = h.config.adapter.resources_file
     path.write_text('{"skills":["file-skills"]}', encoding="utf-8")
-    assert h.service.desired_resources().skills == ["file-skills"]
+    assert (await h.service.desired_resources()).skills == ["file-skills"]
     resources = {
         "skills": [],
         "mcp_servers": {"local": {"transport": "stdio", "command": ["tool"]}},
     }
     assert (await h.configure(resources))["applied"] is True
     path.write_text("invalid JSON now ignored", encoding="utf-8")
-    assert h.service.desired_resources() == Resources.model_validate(resources)
+    assert await h.service.desired_resources() == Resources.model_validate(resources)
     assert h.driver.resources == Resources.model_validate(resources)
     h.service.db.close()
     from agent_adapter.service import AdapterService
 
     h.service = AdapterService(h.config, h.driver)
-    assert h.service.desired_resources() == Resources.model_validate(resources)
+    assert await h.service.desired_resources() == Resources.model_validate(resources)

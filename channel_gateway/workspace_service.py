@@ -11,6 +11,7 @@ import stat
 import time
 from pathlib import Path
 
+from agent_backend.file_io import file_io
 from agent_backend.models import digest, uid
 from agent_backend.workspace_access import workspace_access
 from agent_backend.workspace_models import WorkspaceError
@@ -45,13 +46,7 @@ class WorkspaceService:
                 return fn(*args)
 
         async with self.io_slots:
-            task = asyncio.create_task(asyncio.to_thread(call))
-            try:
-                return await asyncio.shield(task)
-            except asyncio.CancelledError:
-                # Do not release locks / close file handles while their worker is still writing.
-                await task
-                raise
+            return await file_io(call)
 
     def access(self, identity, write=False):
         config = self.gateway.config

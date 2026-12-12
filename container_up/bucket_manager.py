@@ -10,6 +10,7 @@ import httpx
 
 from agent_backend.common import frontend_segment
 from agent_backend.config import BucketConfig, ControlConfig
+from agent_backend.file_io import file_io
 from agent_backend.models import Identity, digest
 from agent_backend.workspaces import workspace_path, workspace_volume_subpath
 from container_up.mount_policy import individual_policy
@@ -41,15 +42,22 @@ class BucketManager:
         self.db = db
         self._api: _APIConnectionPool | None = None
 
-    def runtime(self, bucket_id: str, frontend_id: str) -> BucketConfig:
+    def _runtime_options(self, bucket_id: str, frontend_id: str) -> dict:
         bucket = self.db.get("bucket", bucket_id) if self.db else None
         if bucket:
             if bucket["frontend_id"] != frontend_id:
                 raise PermissionError("bucket frontend ownership mismatch")
             owner = Identity.model_validate(bucket["owner"]) if bucket["owner"] else None
-            return self.config.deployment_for(frontend_id, bucket_id,
-                behavior=bucket["behavior"], owner=owner)
-        return self.config.deployment_for(frontend_id, bucket_id)
+            return {"behavior": bucket["behavior"], "owner": owner}
+        return {}
+
+    def runtime(self, bucket_id: str, frontend_id: str) -> BucketConfig:
+        return self.config.deployment_for(frontend_id, bucket_id, **self._runtime_options(bucket_id, frontend_id))
+
+    async def _load_runtime(self, bucket_id: str, frontend_id: str) -> BucketConfig:
+        # Read the single-writer journal on the loop. Config validation resolves mounted paths.
+        options = self._runtime_options(bucket_id, frontend_id)
+        return await asyncio.to_thread(self.config.deployment_for, frontend_id, bucket_id, **options)
 
     @staticmethod
     def ownership(runtime: BucketConfig) -> dict:
@@ -217,7 +225,7 @@ class BucketManager:
         if len(pods) != 1:
             return None
         pod = pods[0]
-        runtime = self.runtime(bucket_id, frontend_id)
+        runtime = await self._load_runtime(bucket_id, frontend_id)
         self.check_ownership(pod["metadata"], runtime)
         ip = pod["status"]["podIP"]
         if ":" in ip:
@@ -241,7 +249,7 @@ class BucketManager:
         response.raise_for_status()
         deployment = response.json()
         metadata = deployment["metadata"]
-        self.check_ownership(metadata, self.runtime(bucket_id, frontend_id))
+        self.check_ownership(metadata, await self._load_runtime(bucket_id, frontend_id))
         return None if metadata.get("deletionTimestamp") else deployment["spec"]["replicas"]
 
     async def wait_stopped(self, bucket_id: str) -> None:
@@ -255,16 +263,21 @@ class BucketManager:
                 await asyncio.sleep(0.5)
 
     async def ensure(self, bucket_id: str, frontend_id: str, password: str, *, allow_create: bool = True) -> None:
-        runtime = self.runtime(bucket_id, frontend_id)
+        runtime = await self._load_runtime(bucket_id, frontend_id)
         if runtime.behavior == "individual":
-            self.prepare_storage(runtime)
+            await file_io(self.prepare_storage, runtime)
+
+        async def manifest():
+            # Individual mounts read permissions and validate shared paths on each build.
+            return await asyncio.to_thread(self.deployment, bucket_id, frontend_id, password, runtime=runtime)
+
         collection = f"/apis/apps/v1/namespaces/{self.pool.namespace}/deployments"
         for attempt in range(self._WRITE_ATTEMPTS):
             response = await self.request("GET", collection + "/" + bucket_id)
             if response.status_code == 404:
                 if not allow_create:
                     raise BucketMissingError(bucket_id)
-                response = await self.request("POST", collection, json=self.deployment(bucket_id, frontend_id, password, runtime=runtime))
+                response = await self.request("POST", collection, json=await manifest())
                 if response.status_code == 409:
                     response = await self.request("GET", collection + "/" + bucket_id)
             response.raise_for_status()
@@ -277,7 +290,7 @@ class BucketManager:
             if owner != frontend_id:
                 raise RuntimeError("existing Deployment belongs to another frontend")
             self.check_ownership(current["metadata"], runtime)
-            desired = self.deployment(bucket_id, frontend_id, password, runtime=runtime)
+            desired = await manifest()
             desired["metadata"]["resourceVersion"] = current["metadata"]["resourceVersion"]
             response = await self.request("PUT", collection + "/" + bucket_id, json=desired)
             if not await self._retry_conflict(response, attempt):

@@ -41,6 +41,7 @@ class AdapterService:
         self.tasks = {}
         self.event_waiters: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
         self.resource_task = None
+        self.resource_lock = asyncio.Lock()
 
     def last_sequence(self, rid):
         return self.db.last_sequence(rid)
@@ -140,7 +141,7 @@ class AdapterService:
         if path != expected:
             await asyncio.to_thread(check_project_directory, self.config, identity, expected,
                                     path.relative_to(expected).as_posix())
-        elif path.resolve() != path.absolute():
+        elif await asyncio.to_thread(path.resolve) != path.absolute():
             raise PermissionError("workspace cannot contain symbolic links")
 
     async def ensure_session(self, sid, spec):
@@ -180,7 +181,7 @@ class AdapterService:
                             for item in submit.attachments
                         ]})
                     # Only a model reference issued by this bucket is usable here.
-                    model_ref = self.models.save(rid, request.model_override) if request.model_override else None
+                    model_ref = await self.models.save_async(rid, request.model_override) if request.model_override else None
                     submit = submit.model_copy(update={"model_config_ref": model_ref})
                     row = {"request_id": rid, "fingerprint": fingerprint, "submit": submit.model_dump(mode="json"),
                         "status": "queued", "checkpoint": self.driver.prepare(submit), "artifacts": []}
@@ -332,23 +333,34 @@ class AdapterService:
         return {"protocol_version": PROTOCOL_VERSION, "event_profile": EVENT_PROFILE,
             "busy": bool(busy), "pending_requests": pending}
 
-    def desired_resources(self):
+    async def desired_resources(self):
         override = self.db.get("configuration", "resources")
         if override is not None:
             return Resources.model_validate(override)
         path = self.config.adapter.resources_file
-        return Resources.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else Resources()
+        try:
+            raw = await asyncio.to_thread(path.read_bytes)
+        except FileNotFoundError:
+            return Resources()
+        return Resources.model_validate_json(raw)
+
+    async def configure(self, override: Resources | None = None):
+        # A slow file refresh cannot overwrite a newer persistent HTTP override.
+        async with self.resource_lock:
+            if override is not None:
+                self.db.put("configuration", "resources", override.model_dump(mode="json"))
+            await self.driver.configure(override if override is not None else await self.desired_resources())
 
     async def resources(self):
         while True:
+            await asyncio.sleep(1)
             try:
-                await self.driver.configure(self.desired_resources())
+                await self.configure()
             except Exception:
                 log.warning("resource configuration pending", exc_info=True)
-            await asyncio.sleep(1)
 
     async def start(self):
-        await self.driver.configure(self.desired_resources())
+        await self.configure()
         await self.driver.start()
         self.resource_task = asyncio.create_task(self.resources())
         for row in self.db.pending_requests():

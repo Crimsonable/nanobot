@@ -34,7 +34,7 @@ from container_up.bucket_manager import BucketMissingError
 from container_up.bucket_scheduler import BucketScheduler
 from container_up.journal import ControlJournal
 from container_up.session_manager import SessionManager
-from container_up.workspace_registry import register_workspace
+from container_up.workspace_registry import ensure_workspace as register_workspace
 
 log = logging.getLogger(__name__)
 
@@ -138,19 +138,19 @@ class ControlService:
                         bucket_id = binding["bucket_id"]
                         endpoint = self.db.get("bucket", bucket_id)["adapter"]
                         workspace = Path(binding["workspace_path"])
-                        register_workspace(self.config, self.db, identity, create=True)
                         submit.session_id = await self.sessions.prepare(submit, bucket_id, workspace, project_path)
                         bucket = self.db.get("bucket", bucket_id)
                         if not self.pool.matches_mode(bucket, identity):
                             # Finish a recorded transfer before selecting the current mode's target.
                             preferred_bucket = None
                             continue
+                        if inbound.model_override and not submit.model_config_ref:
+                            submit.model_config_ref = await self.request_models.save_async(request_id, inbound.model_override)
+                            bucket = self.db.get("bucket", bucket_id)
                         # assignment() pins the checked Pod through admission. Re-prepare if
                         # reconciliation changed its generation during the session RPCs.
                         if bucket["status"] != "running" or bucket.get("adapter") != endpoint:
                             continue
-                        if inbound.model_override:
-                            submit.model_config_ref = self.request_models.save(request_id, inbound.model_override)
                         row = self.register(submit, binding, fingerprint, inbound.gateway_context)
                         try:
                             await self._advance_request(row)
@@ -216,8 +216,12 @@ class ControlService:
                     await self.cancel(rid)
             self.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
             return
+        model = None
+        if submit.model_config_ref:
+            model = (await asyncio.to_thread(self.request_models.load, submit.model_config_ref)).wire()
+            if self.db.get("request", submit.request_id).get("result"):
+                return
         client = await self.pool.client(row["bucket_id"])
-        model = self.request_models.load(submit.model_config_ref).wire() if submit.model_config_ref else None
         try:
             await client.submit(submit.model_dump(mode="json"), model)
         except WorkspaceError as exc:
@@ -362,8 +366,7 @@ def create_app(config: ControlConfig) -> FastAPI:
         if not key or not secrets.compare_digest(request.headers.get("x-api-key", "").encode(), key.encode()):
             raise HTTPException(401, "invalid workspace key")
         service.require_frontend(frontend_id)
-        return register_workspace(config, service.db,
-            Identity(frontend_id=frontend_id, user_id=user_id), create=True)
+        return await register_workspace(config, service.db, Identity(frontend_id=frontend_id, user_id=user_id))
 
     @app.get("/internal/requests/{frontend_id}/{request_id}")
     async def query(frontend_id: str, request_id: str, wait_admission: bool = False):

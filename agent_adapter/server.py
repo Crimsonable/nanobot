@@ -175,8 +175,7 @@ def create_app(config, token, *, driver=None):
     @app.put("/v1/configuration")
     async def configure(resources: Resources):
         # Persist per-bucket overrides. Frontend resource files remain read-only mounts.
-        service.db.put("configuration", "resources", resources.model_dump(mode="json"))
-        await service.driver.configure(resources)
+        await service.configure(resources)
         return {"applied": True}
 
     @app.post("/v1/requests/{rid}/artifacts/{attachment_id}")

@@ -88,7 +88,7 @@ async def test_adapter_auth_scope_and_resource_override(tmp_path):
         desired = {"mcp_servers": {"proof": {"transport": "http", "url": "http://localhost:1234/mcp"}}}
         await adapter.configure(desired)
         adapter.service.config.adapter.resources_file.write_text('{"mcp_servers":{}}')
-        assert adapter.service.desired_resources() == Resources.model_validate(desired)
+        assert await adapter.service.desired_resources() == Resources.model_validate(desired)
         assert json.loads(adapter.driver.effective_config.read_text())["mcp"]["servers"]["proof"]["type"] == "remote"
     finally:
         await adapter.close()

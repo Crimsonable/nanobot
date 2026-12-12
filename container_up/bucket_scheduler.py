@@ -7,6 +7,7 @@ import secrets
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -18,13 +19,14 @@ from agent_backend.config import (
     bucket_name_prefix,
     individual_bucket_id,
 )
+from agent_backend.file_io import file_io
 from agent_backend.logging_config import request_stage
 from agent_backend.models import Identity, session_key
 from agent_backend.session_history import SessionBusyError
 from agent_backend.workspaces import workspace_path
 from container_up.bucket_manager import BucketManager, BucketMissingError
 from container_up.journal import ControlJournal
-from container_up.workspace_registry import register_workspace
+from container_up.workspace_registry import ensure_workspace, prepare_directory
 
 log = logging.getLogger(__name__)
 
@@ -186,7 +188,6 @@ class BucketScheduler:
                 self.touch(bucket["bucket_id"])
                 return existing
             runtime = self.config.bucket_for(identity.frontend_id)
-            register_workspace(self.config, self.db, identity)
             workspace = str(workspace_path(runtime.workspace_root, identity))
             preferred_bucket = movement["target"] if movement else preferred_bucket
             if runtime.behavior == "individual" and not movement:
@@ -264,13 +265,14 @@ class BucketScheduler:
     async def assignment(self, identity: Identity, chat_id: str, preferred_bucket: str | None = None,
                          *, request_id: str | None = None):
         key = session_key(identity, chat_id)
+        # Slow mounts must not hold a capacity slot, a journal transaction or a bucket pin.
+        workspace = await ensure_workspace(self.config, self.db, identity)
         while True:
             binding = self.reserve(identity, chat_id, preferred_bucket)
             bucket_id = binding["bucket_id"]
             self.reservations[key] = self.reservations.get(key, 0) + 1
             with self.hold(bucket_id):
                 try:
-                    register_workspace(self.config, self.db, identity, create=True)
                     try:
                         recover = (self.db.get("bucket", bucket_id)["behavior"] == "individual"
                                    or any(m["target"] == bucket_id for m in self.db.records("migration")))
@@ -281,6 +283,8 @@ class BucketScheduler:
                         continue  # Retry startup. A loss after yield is handled by the submitter.
                     if request_id:
                         request_stage(request_id, "bucket_ready", bucket_id=bucket_id, bucket_start=bucket_start)
+                    # The directory could have been replaced while the bucket started.
+                    await file_io(prepare_directory, Path(workspace["path"]))
                     yield binding
                     return
                 finally:

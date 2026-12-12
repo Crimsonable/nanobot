@@ -24,6 +24,7 @@ from agent_adapter.drivers.opencode.observation import (
     track_stream,
 )
 from agent_adapter.drivers.opencode.transport import NativeEvents, messages, sse
+from agent_backend.file_io import file_io
 from agent_backend.models import Result, StrictModel, Submit, digest
 from agent_backend.protocol import ProtocolError, Resources, SessionArchive, SessionInfo
 
@@ -114,6 +115,9 @@ class OpenCodeDriver:
         return self.config.state_root / "opencode-runtime.json"
 
     async def configure(self, resources):
+        await file_io(self._configure, resources)
+
+    def _configure(self, resources):
         base = json.loads(self.options.config_file.read_text(encoding="utf-8"))
         if not isinstance(base, dict):
             raise ValueError("engine configuration must be an object")
@@ -443,7 +447,8 @@ class OpenCodeDriver:
         for info in tree:
             data = history_at_workspace(expected[info["id"]], workspace)
             try:
-                verify_history(data, await self.native.export_session(info["id"]))
+                actual = await self.native.export_session(info["id"])
+                await asyncio.to_thread(verify_history, data, actual)
             except RuntimeError as exc:
                 raise ProtocolError("HISTORY_MISMATCH", "session history differs from archive") from exc
 

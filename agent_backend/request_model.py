@@ -1,6 +1,7 @@
 """Per-request model configuration and encrypted, restart-safe credential storage."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 from Crypto.Cipher import AES
 from pydantic import ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from agent_backend.file_io import file_io
 from agent_backend.models import StrictModel
 
 
@@ -68,6 +70,12 @@ class RequestModelStore:
 
     def __init__(self, state_root: Path):
         self.directory = state_root / "request-models"
+        self._writer = asyncio.Lock()
+
+    async def save_async(self, request_id: str, config: RequestModel) -> str:
+        # Initial key creation and the per-request existence check require a single writer.
+        async with self._writer:
+            return await file_io(self.save, request_id, config)
 
     def save(self, request_id: str, config: RequestModel) -> str:
         reference = hashlib.sha256(request_id.encode()).hexdigest()
