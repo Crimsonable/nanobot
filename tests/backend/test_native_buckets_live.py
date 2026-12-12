@@ -24,10 +24,19 @@ from channel_gateway.server import create_app as gateway_app
 from container_up.server import create_app
 
 
-def port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+_chosen_ports: set[int] = set()
+
+
+def port() -> int:
+    # Several services get their configuration before any of them starts listening.
+    for _ in range(100):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            candidate = sock.getsockname()[1]
+            if candidate not in _chosen_ports:
+                _chosen_ports.add(candidate)
+                return candidate
+    raise RuntimeError("could not allocate a distinct test port")
 
 
 @asynccontextmanager
