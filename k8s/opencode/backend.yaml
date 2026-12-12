@@ -76,7 +76,7 @@ spec:
         - container_up
         - --config
         - /mnt/common/frontends.json
-        image: agent-container-up:opencode-2.3.2
+        image: agent-container-up:opencode-2.5.1
         imagePullPolicy: IfNotPresent
         ports:
         - name: control-http
@@ -118,7 +118,7 @@ spec:
         - channel_gateway
         - --config
         - /mnt/common/frontends.json
-        image: agent-container-up:opencode-2.3.2
+        image: agent-container-up:opencode-2.5.1
         imagePullPolicy: IfNotPresent
         ports:
         - name: gateway-http

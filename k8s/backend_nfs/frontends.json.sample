@@ -7,7 +7,7 @@
     "bucket_pool": {
       "namespace": "opencode-sv-formal",
       "name_prefix": "opencode-bucket",
-      "image": "agent-opencode:adapter-v1-opencode-2.3.2-bwrap011",
+      "image": "agent-opencode:adapter-v1-opencode-2.5.1-bwrap011",
       "image_pull_policy": "IfNotPresent",
       "max_sessions_per_bucket": 16,
       "engine_host_path": "/data/mnt/opencode-sv-formal/opencode",

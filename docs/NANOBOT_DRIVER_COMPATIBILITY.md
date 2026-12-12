@@ -15,7 +15,7 @@
 | 根请求结果，文本/思考增量、工具 part、子会话事件、用量和 SSE 回放 | SDK 有 text/reasoning/tool 及结果/usage。投影为冻结的 opencode-v1 类型，给 message/part/tool 稳定 ID；由 Adapter 负责游标与回放。子代理要用运行事件和父子关联补映射，不是 SDK stream 直接等价。完整 part 覆盖而非再 append；根结果不得混入子代理输出。SDK 的 run.completed 是调用返回，要同时判断结果里的 error/stop_reason 并确认业务终态，不据此盲报成功。provider 不提供的用量字段不得臆造。 |
 | 稳定 inbox ID，重试幂等、崩溃恢复 | SDK 有同会话串行化；run_streamed 用内存队列/Task，未提供调用方指定的持久去重请求 ID。Adapter 幂等不等于引擎幂等。明确引擎侧接受、执行、结果确认和历史回读契约；单纯写一条 running 记录也不能解决外部副作用的提交窗口。未知是否执行过时应核对/显式失败，不自动重跑非幂等工具；有副作用的工具另需自己的幂等键。 |
 | 精确取消待执行/运行中的指定输入，保留部分输出，子执行停止，下一条不受影响 | SDK RunStream.cancel() 取消 asyncio Task；上游另外有子任务/会话取消。Driver 要落实指定请求的排队剔除、子任务归属、shell 清理、取消/完成竞态和 busy 回收屏障，不能拿整会话取消替代单请求取消。 |
-| 父子会话树 export/import/verify/delete；同引擎跨桶；异引擎不混 | SDK 有单会话 export/restore/delete、会话存储有父子索引。实现版本化 Nanobot archive，覆盖继续对话必要的状态、父子引用和回读校验，恢复冲突不删源；按协议拒绝 opencode-2.3.2 快照。存量若要切换可另立“只迁移可显示历史”的项目，不把原生 tool/continuation 状态转成假可恢复。 |
+| 父子会话树 export/import/verify/delete；同引擎跨桶；异引擎不混 | SDK 有单会话 export/restore/delete、会话存储有父子索引。实现版本化 Nanobot archive，覆盖继续对话必要的状态、父子引用和回读校验，恢复冲突不删源；按协议拒绝 opencode-2.5.1 快照。存量若要切换可另立“只迁移可显示历史”的项目，不把原生 tool/continuation 状态转成假可恢复。 |
 | frontend 资源、MCP/Skills 更新、逐请求指定模型 | 上游具备 MCP/Skills、MCP reload 和 per-run model/model_preset。现协议还带 provider/baseURL/API key 等，须映射请求级 runtime，不修改共享配置或对其他请求串用密钥；四类 provider 逐一跑契约测试。Skills 根目录、资源热更与休眠启动需验证一致。 |
 | 受信身份、用户工具开关、pool 文件范围与 shell 隔离、子代理继承 | 上游有 workspace scope、执行沙箱、工具策略；不能直接等价当前策略文件、公共目录与每次工具调用的权限检查。SDK 的 attributes 是调用附加数据，不是可信授权。individual 仍需保持 Pod 挂载、工作区读写/只读/无权、私有配置不泄露；pool 另测跨用户根目录、符号/硬链接、文件读写、shell 网络和子代理继承。不能靠 restrict_to_workspace 一项放行共享桶。 |
 | publish_attachment 快照、授权、网关/渠道交付 | 上游带附件/媒体能力不是本地业务协议。保留 artifacts API，Nanobot 注册发布工具并复用等价快照、配额和授权，route 从可信请求上下文取得；不让模型传收件人、路径授权或存储凭据。 |

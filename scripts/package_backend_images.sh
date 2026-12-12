@@ -5,8 +5,8 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 delivery_dir="${1:-"$repo_root/../opencode-delivery"}"
 images=(
-  agent-container-up:opencode-2.3.2
-  agent-opencode:adapter-v1-opencode-2.3.2-bwrap011
+  agent-container-up:opencode-2.5.1
+  agent-opencode:adapter-v1-opencode-2.5.1-bwrap011
 )
 
 # Fail before exporting anything if a required image is missing.

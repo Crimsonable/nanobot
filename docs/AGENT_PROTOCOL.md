@@ -83,7 +83,7 @@ SSE `event: adapter.event` 的 data 直接为该对象，传输 `id` 为 Adapter
 | permission.asked / replied | 原有 permission 请求/回执属性 | 保留事件；本版无业务交互回复 API |
 | question.asked / replied / rejected | 原有 questions/answers/requestID 等属性 | 保留事件；本版无业务交互回复 API |
 
-OpenCode 2.3.2 的 `question` 从工具开始运行时计时。同一会话有后续用户消息入队时，Adapter 关闭当前提问，让新消息按原有顺序执行一次。原请求被中断时返回 `cancelled`。普通消息不会作为表单答案提交。若等待满 60 秒仍无新消息，Adapter 关闭表单并告知模型用户未回答，让原请求继续，不代选答案。权限确认和其他工具不使用此计时规则。
+OpenCode 2.5.1 的 `question` 从工具开始运行时计时。同一会话有后续用户消息入队时，Adapter 关闭当前提问，让新消息按原有顺序执行一次。原请求被中断时返回 `cancelled`。普通消息不会作为表单答案提交。若等待满 60 秒仍无新消息，Adapter 关闭表单并告知模型用户未回答，让原请求继续，不代选答案。权限确认和其他工具不使用此计时规则。
 
 示例（相同 part 先增量，再收到完整快照时应替换，不能把全文再次追加）：
 

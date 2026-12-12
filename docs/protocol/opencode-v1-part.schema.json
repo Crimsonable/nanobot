@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Agent opencode-v1 part (frozen from @opencode/schema 2.3.2)",
+  "title": "Agent opencode-v1 part (frozen from @opencode/schema 2.5.1)",
   "$ref": "#/$defs/SessionV1.Part",
   "$defs": {
     "Session.ID": {

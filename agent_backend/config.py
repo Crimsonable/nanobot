@@ -245,7 +245,7 @@ class Frontend(StrictModel):
 class BucketPoolConfig(StrictModel):
     namespace: str = "opencode-sv"
     name_prefix: str = Field(default="opencode-bucket", pattern=r"^[a-z][a-z0-9-]{0,35}$")
-    image: str = "agent-opencode:adapter-v1-opencode-2.3.2-bwrap011"
+    image: str = "agent-opencode:adapter-v1-opencode-2.5.1-bwrap011"
     image_pull_policy: Literal["Always", "IfNotPresent", "Never"] = "IfNotPresent"
     max_sessions_per_bucket: int = Field(default=16, ge=1)
     ready_timeout_seconds: int = Field(default=120, ge=1)

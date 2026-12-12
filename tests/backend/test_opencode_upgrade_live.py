@@ -1,4 +1,4 @@
-"""Cross-version native history and request-local replay after losing a bucket process."""
+"""Native history, streaming and request-local replay after losing a bucket process."""
 import asyncio
 import json
 import logging
@@ -112,8 +112,7 @@ async def test_streaming_native_deltas_do_not_fetch_history_per_chunk(tmp_path):
             await client.close()
 
 
-@pytest.mark.skipif(not os.getenv("OPENCODE_LEGACY_TEST_BINARY"), reason="requires the historical 2.3.2 binary")
-async def test_232_history_migrates_in_place_and_restores_to_empty_251_bucket(tmp_path):
+async def test_history_survives_restart_and_restores_to_empty_bucket(tmp_path):
     listen = port()
     original = bucket(tmp_path / "source", listen)
     workspace = original.workspace_root / "web/alice"
@@ -129,11 +128,10 @@ async def test_232_history_migrates_in_place_and_restores_to_empty_251_bucket(tm
                                  media_type="text/event-stream")
 
     sid = uid("ses_")
-    old = request_for(sid, "historical-232-turn")
+    old = request_for(sid, "historical-turn")
     async with running(model, listen):
-        original.adapter.driver_options["binary"] = os.environ["OPENCODE_LEGACY_TEST_BINARY"]
         async with native_process(original) as (native, endpoint):
-            assert (await native.call("GET", "/api/info"))["version"].lstrip("v") == "2.3.2"
+            assert (await native.call("GET", "/api/info"))["version"].lstrip("v") == "2.5.1"
             client = AdapterClient(endpoint)
             try:
                 await client.create_session(sid, workspace, old.session_owner)
@@ -141,10 +139,10 @@ async def test_232_history_migrates_in_place_and_restores_to_empty_251_bucket(tm
                 before = await frames(client, old.request_id)
                 assert (await client.request(old.request_id))["result"]["content"] == "local reply"
                 archive = await client.export_session(sid)
-                assert archive["format"] == "opencode-2.3.2"
+                assert archive["format"] == "opencode-2.5.1"
+                assert (await client.capabilities())["archive_formats"] == [archive["format"]]
             finally:
                 await client.close()
-        original.adapter.driver_options["binary"] = os.environ["OPENCODE_TEST_BINARY"]
         fresh = bucket(tmp_path / "target", listen)
         for config in (original, fresh):
             async with native_process(config) as (native, endpoint):
@@ -163,7 +161,7 @@ async def test_232_history_migrates_in_place_and_restores_to_empty_251_bucket(tm
                     await client.submit(follow.model_dump(mode="json"))
                     await frames(client, follow.request_id)
                     assert (await client.request(follow.request_id))["result"]["content"] == "local reply"
-                    assert "historical-232-turn" in json.dumps(calls[-1]) and "local reply" in json.dumps(calls[-1])
+                    assert "historical-turn" in json.dumps(calls[-1]) and "local reply" in json.dumps(calls[-1])
                 finally:
                     await client.close()
 

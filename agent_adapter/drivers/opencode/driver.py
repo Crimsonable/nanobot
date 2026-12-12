@@ -14,6 +14,7 @@ import httpx
 from pydantic import Field
 
 from agent_adapter.drivers.base import Observation, SessionChanges
+from agent_adapter.drivers.opencode import ARCHIVE_FORMAT
 from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.history import history_at_workspace, verify_history
 from agent_adapter.drivers.opencode.logger import SessionLogger
@@ -58,12 +59,9 @@ class OpenCodeOptions(StrictModel):
 class OpenCodeDriver:
     @property
     def capabilities(self):
-        formats = ["opencode-2.3.2"]
-        if self.native.version == "2.5.1":
-            formats.append("opencode-2.5.1")
         return {"sessions": True, "requests": True, "cancel": True, "snapshots": True,
             "events": True, "recovery": True, "session_transfer": True, "request_model": True,
-            "resources": True, "artifacts": True, "subagents": True, "archive_formats": formats}
+            "resources": True, "artifacts": True, "subagents": True, "archive_formats": [ARCHIVE_FORMAT]}
 
     def __init__(self, config, callback_token, *, native=None):
         self.config = config
@@ -418,7 +416,7 @@ class OpenCodeDriver:
         if not await self.native.idle(tree):
             raise ProtocolError("SESSION_BUSY", "session has pending work")
         payload = [await self.native.export_session(info["id"]) for info in tree]
-        return SessionArchive(format=f"opencode-{self.native.version}", session_id=session_id,
+        return SessionArchive(format=ARCHIVE_FORMAT, session_id=session_id,
             owner=self.session_info(tree[0]).owner, digest=digest(payload), payload=payload)
 
     def validate_archive(self, archive):

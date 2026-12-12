@@ -6,12 +6,12 @@ from pathlib import Path
 
 import httpx
 
+from agent_adapter.drivers.opencode import ENGINE_VERSION
 from agent_adapter.drivers.opencode.transport import messages
 
 
 class OpenCode:
     def __init__(self, endpoint: dict):
-        self.version = None
         self.http = httpx.AsyncClient(base_url=endpoint["url"],
             auth=("opencode", endpoint["password"]), timeout=30, trust_env=False)
 
@@ -25,9 +25,8 @@ class OpenCode:
 
     async def ready(self):
         info = await self.call("GET", "/api/info")
-        self.version = info["version"].removeprefix("v")
-        if self.version not in {"2.3.2", "2.5.1"}:
-            raise RuntimeError("unsupported OpenCode version (expected 2.3.2 or 2.5.1)")
+        if info["version"].removeprefix("v") != ENGINE_VERSION:
+            raise RuntimeError(f"unsupported OpenCode version (expected {ENGINE_VERSION})")
         state = await self.call("GET", "/api/experimental/migration/v1")
         if state["status"] == "error":
             raise RuntimeError("OpenCode storage migration failed")

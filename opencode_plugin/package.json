@@ -9,7 +9,7 @@
   },
   "devDependencies": {
     "@opencode/plugin": "2.5.1",
-    "@opencode/schema": "2.3.2",
+    "@opencode/schema": "2.5.1",
     "@types/node": "^24",
     "effect": "4.1.0",
     "esbuild": "0.25.12",

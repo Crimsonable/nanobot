@@ -40,7 +40,7 @@ spec:
             runAsNonRoot: true
           containers:
           - name: asset-sync
-            image: agent-container-up:opencode-2.3.2
+            image: agent-container-up:opencode-2.5.1
             imagePullPolicy: IfNotPresent
             workingDir: /mnt/source
             args:

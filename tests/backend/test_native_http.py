@@ -1,10 +1,22 @@
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.transport import messages, sse
+
+
+async def test_unsupported_engine_is_rejected_before_migration_probe():
+    native = OpenCode({"url": "http://native", "password": "test"})
+    native.call = AsyncMock(return_value={"version": "v2.4.0"})
+    try:
+        with pytest.raises(RuntimeError, match="expected 2.5.1"):
+            await native.ready()
+        native.call.assert_awaited_once_with("GET", "/api/info")
+    finally:
+        await native.close()
 
 
 @pytest.mark.parametrize("status", ["active", "failed"])

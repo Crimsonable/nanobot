@@ -33,7 +33,7 @@ spec:
               type: RuntimeDefault
           containers:
           - name: cleanup
-            image: agent-container-up:opencode-2.3.2
+            image: agent-container-up:opencode-2.5.1
             imagePullPolicy: IfNotPresent
             workingDir: /mnt/plugin
             command: ["python", "-I", "-B", "/mnt/plugin/snapshot.py", "--sweep", "/runtime"]
