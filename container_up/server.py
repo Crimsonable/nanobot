@@ -47,7 +47,7 @@ class ControlService:
             self.db.close()
             raise RuntimeError("in-flight requests use an older protocol; drain with the old release before upgrading")
         self.request_models = RequestModelStore(config.state_root)
-        self.session_locks: dict[str, asyncio.Lock] = {}
+        self.session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.pool = BucketScheduler(config, self.db, self.interrupt_bucket_requests, self.collect_bucket_results)
         self.sessions = SessionManager(config, self.db, self.pool)
         self.pending: set[asyncio.Task] = set()
@@ -71,9 +71,8 @@ class ControlService:
 
     def interrupt_bucket_requests(self, bucket_id: str) -> None:
         with self.db.transaction():
-            keys = self.sessions.interrupt_requests(bucket_id)
-            if keys:
-                self.pool.release_unused_bindings(keys)
+            for key in self.sessions.interrupt_requests(bucket_id):
+                self.pool.release(key)
         for rid in list(self.admission_waiters):
             if self.db.get("request", rid)["bucket_id"] == bucket_id:
                 self.signal_admission(rid)
@@ -207,10 +206,9 @@ class ControlService:
     async def _admit(self, row):
         submit = Submit.model_validate(row["submit"])
         if is_cancel_command(submit.content):
-            key = submit.session_key
-            for other in self.db.pending_requests():
-                if other["request_id"] != row["request_id"] and request_session_key(other) == key:
-                    await self.cancel(other["request_id"])
+            for rid in self.db.pending_request_ids(row["submit"]):
+                if rid != row["request_id"]:
+                    await self.cancel(rid)
             self.complete(ExecutionStatus(request_id=row["request_id"], status="completed"))
             return
         client = await self.pool.client(row["bucket_id"])

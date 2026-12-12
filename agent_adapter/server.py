@@ -166,7 +166,7 @@ def create_app(config, token, *, driver=None):
 
     @app.get("/v1/requests/{rid}/events/stream")
     async def stream(rid: str, request: Request, after: int = 0):
-        service.record(rid)
+        service.db.require_request(rid)
         cursor = _replay_cursor(request.headers.get("last-event-id", after))
         initial = cursor == 0 and request.headers.get("x-gateway-initial-stream") == "1"
         return StreamingResponse(service.stream_events(rid, cursor, initial=initial),

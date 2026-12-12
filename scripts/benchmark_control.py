@@ -1,8 +1,9 @@
 """Local CU microbenchmarks. From the repo root run python -m scripts.benchmark_control.
 
-Requires openssl on PATH. Uses a temporary SQLite DB and a loopback HTTPS server.
+Uses a temporary SQLite DB. Add --scheduler-only to skip OpenSSL and loopback HTTPS.
 Run the same script with each revision, including the first TLS handshake in each run.
 """
+import argparse
 import asyncio
 import math
 import ssl
@@ -11,7 +12,8 @@ import tempfile
 from pathlib import Path
 from time import perf_counter_ns
 
-from agent_backend.config import ControlConfig
+from agent_backend.config import BucketSettings, ControlConfig
+from agent_backend.models import Identity, Submit
 from container_up.server import ControlService
 
 
@@ -60,12 +62,23 @@ async def benchmark_http(root, service):
         print(f"TLS connections: {connections}")
 
 
-def benchmark_busy(service):
+def benchmark_scheduler(service):
+    identity = Identity(frontend_id="web", user_id="local")
+    capacity = service.config.bucket_pool.max_sessions_per_bucket
     for previous, count in ((0, 100), (100, 1000)):
         with service.db.transaction():
             for i in range(previous, count):
-                service.db.put("request", str(i), {"request_id": str(i), "bucket_id": f"b{i % 30}",
-                               "submit": {"content": "a" * 2048}})
+                bucket = f"b{i // capacity}"
+                if i % capacity == 0:
+                    service.db.put("bucket", bucket, service.pool.new_bucket(bucket, identity, "pool"))
+                submit = Submit(request_id=str(i), identity=identity, chat_id=str(i), content="a" * 2048)
+                service.db.put("binding", submit.session_key, {
+                    "bucket_id": bucket, "session_key": submit.session_key,
+                    "identity": identity.model_dump(), "chat_id": submit.chat_id,
+                })
+                service.db.put("request", submit.request_id, {
+                    "bucket_id": bucket, "request_id": submit.request_id, "submit": submit.model_dump(),
+                })
         assert service.pool.busy("b0")
         samples = []
         for _ in range(200):
@@ -74,15 +87,33 @@ def benchmark_busy(service):
             samples.append(perf_counter_ns() - start)
             assert not result
         report(f"busy(), {count} pending", samples)
+        for chat in ("0", "new"):
+            samples = []
+            for _ in range(100):
+                start = perf_counter_ns()
+                binding = service.pool.reserve(identity, chat)
+                with service.db.transaction():
+                    service.pool.release(binding["session_key"])
+                samples.append(perf_counter_ns() - start)
+                assert bool(service.db.get("binding", binding["session_key"])) == (chat == "0")
+            kind = "active" if chat == "0" else "new"
+            report(f"reserve + release ({kind}), {count} pending", samples)
 
 
 async def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scheduler-only", action="store_true", help="skip loopback TLS and OpenSSL")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        service = ControlService(ControlConfig(state_root=root, frontends={"web": {"provider": "web"}}))
+        service = ControlService(ControlConfig(
+            state_root=root, frontends={"web": {"provider": "web"}},
+            bucket_templates={"web": BucketSettings(workspace_root=root / "users")},
+        ))
         try:
-            await benchmark_http(root, service)
-            benchmark_busy(service)
+            if not args.scheduler_only:
+                await benchmark_http(root, service)
+            benchmark_scheduler(service)
         finally:
             service.db.close()
 

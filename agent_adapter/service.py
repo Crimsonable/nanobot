@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 from weakref import WeakValueDictionary
 
+from agent_adapter.journal import AdapterJournal
 from agent_backend.cancellation import pending_cancellation, record_cancellation, request_closed
-from agent_backend.journal import Journal
 from agent_backend.logging_config import request_stage
 from agent_backend.models import Attachment, ExecutionStatus, Identity, Result, Submit, digest
 from agent_backend.protocol import (
@@ -34,37 +34,23 @@ class AdapterService:
     def __init__(self, config, driver, *, report_result=None):
         self.config, self.driver = config, driver
         self.report_result = report_result
-        self.db = Journal(config.state_root / "adapter.sqlite")
+        self.db = AdapterJournal(config.state_root / "adapter.sqlite")
         self.models = RequestModelStore(config.state_root)
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.tasks = {}
         self.event_waiters: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
         self.resource_task = None
-        self.db.db.execute("""CREATE TABLE IF NOT EXISTS adapter_events (
-            request_id TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL,
-            PRIMARY KEY(request_id,seq))""")
-        self.db.db.execute("CREATE INDEX IF NOT EXISTS adapter_events_by_name ON adapter_events(request_id,name,seq)")
-        # Preserve existing payloads and replay cursors when upgrading the public event name.
-        self.db.db.execute("UPDATE adapter_events SET name='adapter.event' WHERE name='opencode.event'")
 
     def last_sequence(self, rid):
-        return self.db.db.execute("SELECT COALESCE(MAX(seq),0) FROM adapter_events WHERE request_id=?", (rid,)).fetchone()[0]
+        return self.db.last_sequence(rid)
 
     def append(self, rid, name, data):
-        sequence = self.last_sequence(rid) + 1
-        self.db.db.execute("INSERT INTO adapter_events VALUES (?,?,?,?)",
-            (rid, sequence, name, json.dumps(data, ensure_ascii=False)))
+        sequence = self.db.append_event(rid, name, data)
         changed = self.event_waiters.pop(rid, None)
         if changed is not None:
             changed.set()
         return sequence
-
-    def latest_event_data(self, rid, name):
-        event = self.db.db.execute(
-            "SELECT data FROM adapter_events WHERE request_id=? AND name=? ORDER BY seq DESC LIMIT 1",
-            (rid, name)).fetchone()
-        return json.loads(event[0]) if event else None
 
     def record(self, rid):
         row = self.db.get("request", rid)
@@ -94,30 +80,33 @@ class AdapterService:
     def snapshot(self, rid):
         row = self.record(rid)
         # Older requests kept the title on the request before adapter.session events existed.
-        session = self.latest_event_data(rid, "adapter.session")
+        session = self.db.latest_event_data(rid, "adapter.session")
         return RequestSnapshot(request_id=rid, session_id=row["submit"]["session_id"], status=row["status"],
             session_title=(row if session is None else session).get("session_title"),
             result=row.get("result"),
             last_sequence=self.last_sequence(rid)).model_dump(mode="json")
 
     def _replay_page(self, rid, after):
-        row = self.record(rid)
-        events = self.db.db.execute("""SELECT seq, name, data FROM adapter_events
-            WHERE request_id=? AND seq>? ORDER BY seq LIMIT ?""", (rid, after, EVENT_PAGE_SIZE)).fetchall()
-        return events, row.get("first_text_sequence"), bool(row.get("result"))
+        return self.db.event_page(rid, after, EVENT_PAGE_SIZE)
 
     def events(self, rid, after):
-        page, _, _ = self._replay_page(rid, after)
+        self.db.require_request(rid)
+        page = self._replay_page(rid, after)
         return [{"sequence": seq, "event": name, "data": json.loads(data)}
                 for seq, name, data in page]
 
     async def stream_events(self, rid, cursor, *, initial):
         loop = asyncio.get_running_loop()
         next_ping = loop.time() + HEARTBEAT_SECONDS
+        first_text = None
         while True:
             # Subscribe before reading. A write during a slow send wakes every reader of this page.
             changed = self.event_waiters.setdefault(rid, asyncio.Event())
-            page, first_text, finished = self._replay_page(rid, cursor)
+            page = self._replay_page(rid, cursor)
+            if not page and self.db.has_result(rid):
+                return  # The caller already consumed or skipped the terminal frame.
+            if initial and page and first_text is None:
+                first_text = self.record(rid).get("first_text_sequence")
             for cursor, name, data in page:
                 if initial and cursor == first_text:
                     request_stage(rid, "stream_first_text", sequence=cursor)
@@ -125,7 +114,7 @@ class AdapterService:
                     request_stage(rid, "stream_result", status=json.loads(data)["status"])
                 # append() persists each payload as single-line SSE-ready JSON.
                 yield f"id: {cursor}\nevent: {name}\ndata: {data}\n\n"
-            if finished and (len(page) < EVENT_PAGE_SIZE or page[-1]["name"] == "adapter.result"):
+            if page and page[-1]["name"] == "adapter.result":
                 return
             if len(page) == EVENT_PAGE_SIZE:
                 await asyncio.sleep(0)  # Let other requests run between buffered pages.
@@ -165,7 +154,7 @@ class AdapterService:
         return info
 
     def session_pending(self, sid):
-        return any(r["submit"]["session_id"] == sid for r in self.db.pending_requests())
+        return self.db.session_pending(sid)
 
     async def submit(self, rid, request):
         submit = request.submit
@@ -234,7 +223,7 @@ class AdapterService:
             info = event.properties["info"]
             if info.get("id") == latest["submit"]["session_id"] and info.get("title"):
                 data = {"session_title": info["title"]}
-                if data != self.latest_event_data(rid, "adapter.session"):
+                if data != self.db.latest_event_data(rid, "adapter.session"):
                     self.append(rid, "adapter.session", data)
         if any(event.type not in {"session.created", "session.updated", "session.deleted"}
                for event in observation.events):
@@ -336,11 +325,12 @@ class AdapterService:
 
     async def status(self):
         busy = await self.driver.busy()
-        pending = self.db.pending_requests()
         # Before durable native admission, Adapter still owns the handoff.
-        admitting = any(not row.get("admitted") for row in pending)
+        pending = self.db.pending_request_count()
+        if pending and not busy:
+            busy = self.db.awaiting_admission()
         return {"protocol_version": PROTOCOL_VERSION, "event_profile": EVENT_PROFILE,
-            "busy": bool(admitting or busy), "pending_requests": len(pending)}
+            "busy": bool(busy), "pending_requests": pending}
 
     def desired_resources(self):
         override = self.db.get("configuration", "resources")

@@ -9,7 +9,13 @@ from pathlib import Path
 import httpx
 
 from agent_backend.config import ControlConfig
-from agent_backend.models import BUCKET_INTERRUPTED, ExecutionStatus, Submit, request_session_key, uid
+from agent_backend.models import (
+    BUCKET_INTERRUPTED,
+    ExecutionStatus,
+    Submit,
+    request_session_key,
+    uid,
+)
 from agent_backend.protocol import SessionArchive
 from agent_backend.session_history import SessionBusyError
 from agent_backend.workspace_access import check_project_directory
@@ -81,7 +87,8 @@ class SessionManager:
             await self.transfer(submit, catalog, target_bucket, workspace, movement)
         client = await self.pool.client(target_bucket)
         await client.create_session(session_id, workspace, owner)
-        self.db.put("session", submit.session_key, {**catalog, "bucket_id": target_bucket, "provisioned": True})
+        if not catalog.get("provisioned"):
+            self.db.put("session", submit.session_key, {**catalog, "bucket_id": target_bucket, "provisioned": True})
         return session_id
 
     async def transfer(self, submit, catalog, target_bucket, workspace, movement):
@@ -99,9 +106,7 @@ class SessionManager:
             await self.pool.ready(target_bucket, recover=True)
             source, target = await self.pool.client(source_bucket), await self.pool.client(target_bucket)
             if movement["step"] == "export":
-                pending = any(request_session_key(r) == submit.session_key
-                              for r in self.db.pending_requests())
-                if pending:
+                if self.db.session_has_pending(catalog):
                     self.db.delete("migration", submit.session_key)
                     raise SessionBusyError(source_bucket)
                 try:

@@ -77,10 +77,10 @@ Windows 可执行跨后端契约、恢复和多数业务测试；工作区安全
 
 ```bash
 python -m pytest tests -m 'not live' -q --cov --cov-branch --cov-report=term-missing --cov-report=html --cov-report=xml
-python -m coverage report --include='agent_adapter/service.py,agent_adapter/server.py,agent_backend/protocol.py,agent_backend/adapter_client.py' --fail-under=90
+python -m coverage report --include='agent_adapter/service.py,agent_adapter/journal.py,agent_adapter/server.py,agent_backend/protocol.py,agent_backend/adapter_client.py' --fail-under=90
 ```
 
-完整报告覆盖 Adapter、共享协议、Gateway、CU；HTML 位于 `htmlcov/index.html`。CI 对 Adapter 服务/HTTP/协议/客户端这一关键边界设置 **90%（含分支）** 总体门槛，其他模块完整报告但不以低门槛掩盖未覆盖项。Linux 是完整回归基准；Windows 跳过工作区用例会明显拉低全局覆盖率。
+完整报告覆盖 Adapter、共享协议、Gateway、CU，HTML 位于 `htmlcov/index.html`。CI 对 Adapter 服务、事件存储、HTTP、协议与客户端设置 **90%（含分支）** 总体门槛。Linux 是完整回归基准，Windows 跳过工作区用例会明显拉低全局覆盖率。
 
 `.github/workflows/ci.yml` 自动执行离线 Python 回归、静态检查、插件构建/typecheck/Node 测试并上传 JUnit、XML、HTML 报告。手动启用 `run_live` 后，CI 校验并下载 2.3.2 和 2.5.1，验证历史数据库原地升级、旧归档跨桶导入、冷启动模型覆盖及桶进程中断后的 SSE 回放。
 
@@ -95,6 +95,19 @@ OPENCODE_TEST_BINARY=/absolute/path/to/2.5.1/opencode OPENCODE_LEGACY_TEST_BINAR
 
 ## CU 性能对比
 
-在装有 OpenSSL 的 Linux 开发机上，从仓库根目录运行 `python -m scripts.benchmark_control`。脚本在临时目录创建证书和状态库，向本机 HTTPS 服务连续请求 100 次，记录连接数及包含首次握手的请求耗时。然后在 100 条和 1,000 条未完成请求下各判断空桶 200 次，每条请求正文为 2 KiB。
+从仓库根目录运行 `python -m scripts.benchmark_control --scheduler-only`。脚本用临时 SQLite 库分别构造 100 和 1,000 个已绑定会话，每个会话有一条 2 KiB 的未完成请求。每组判断空桶 200 次，随后对已有会话和新会话各执行 100 次预留与释放。已有会话须保留绑定，新会话未提交请求，退出后须归还容量。此项测量不含 Kubernetes、网络、模型推理或启动建索引时间。
 
-比较两个版本时，在相同环境中运行同一份脚本，分别比较 P50、P95 和连接数。线上首段文字和最终回复耗时仍用 `scripts/request_latency.py` 按冷桶、热桶分别汇总。
+对比版本时使用同一份脚本、Python 和 SQLite 版本。在 Linux 上分别运行以下命令，区分磁盘同步和调度本身的开销。比较各组 P50 和 P95，保留 SQLite 的 WAL 和 FULL 同步设置。
+
+```bash
+TMPDIR=/tmp python -m scripts.benchmark_control --scheduler-only
+TMPDIR=/dev/shm python -m scripts.benchmark_control --scheduler-only
+```
+
+去掉 `--scheduler-only` 会用 OpenSSL 创建临时证书，向本机 HTTPS 服务连续请求 100 次，记录连接数及包含首次握手的耗时。线上用 `scripts/request_latency.py` 按冷桶、热桶分别汇总调度、首段文字和最终回复耗时。
+
+## 调度与回放的回归约束
+
+- CU 只在启动恢复时检查全部绑定。运行中在分配退出、请求完成或桶丢失时检查相应会话。只要存在预留、迁移或同一 frontend、用户、chat 下的未完成请求，绑定就必须保留。新增加的请求终止路径也要在同一事务内释放容量。
+- CU 的 `pending_by_session` 和 `bindings_by_bucket` 索引首次打开状态库时自动创建。测试覆盖旧记录、事务回滚、查询计划和跨会话隔离。大库升级前应测量首次打开耗时和磁盘余量。
+- Adapter 在同一事务内写入结果和唯一的 `adapter.result`。SSE 续传按事件序号读取，游标已到达或越过终态时返回空流。初始流仍按 `first_text_sequence` 记录首段文字。运行 `python -m pytest tests/backend/test_adapter_recovery.py tests/backend/test_control_journal.py tests/backend/test_bucket_pool.py -q` 可快速检查这些约束。

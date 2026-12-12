@@ -15,7 +15,8 @@ def register_workspace(config, db, identity, *, create=False):
         owner = db.get("workspace_owner", str(path))
         if owner and owner["identity_id"] != identity.identity_id:
             raise ValueError("workspace path collides with another user")
-        db.put("workspace_owner", str(path), {"identity_id": identity.identity_id})
+        if not owner:
+            db.put("workspace_owner", str(path), {"identity_id": identity.identity_id})
         if create:
             if os.name == "posix":
                 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

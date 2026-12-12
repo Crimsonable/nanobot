@@ -1,15 +1,14 @@
-from support import message_id
 import asyncio
 import time
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from support import configure_pool, register_bucket
+from support import configure_pool, message_id, register_bucket
 
 from agent_backend.config import BucketSettings, ControlConfig
 from agent_backend.ingress import Inbound
-from agent_backend.models import ExecutionStatus, Submit
+from agent_backend.models import ExecutionStatus, Identity, Submit
 from container_up.journal import ControlJournal
 from container_up.server import ControlService
 from container_up.session_manager import SessionManager
@@ -416,6 +415,47 @@ async def test_failed_creation_releases_reservation(service):
         await submit(service, "alice", "r")
     assert not service.db.records("binding")
     assert not any(service.pool.pins.values())
+    assert not service.pool.reservations
+
+
+async def test_restart_releases_only_abandoned_placements(service):
+    register_bucket(service, "a")
+    pending = await submit(service, "alice", "pending")
+    identity = Identity(frontend_id="web", user_id="alice")
+    orphan = service.pool.reserve(identity, "interrupted")
+    moving = service.pool.reserve(identity, "moving")
+    service.db.put("migration", moving["session_key"], {"source": "a", "target": moving["bucket_id"]})
+    service.db.close()
+
+    resumed = ControlService(service.config)
+    try:
+        assert not resumed.db.get("binding", orphan["session_key"])
+        assert resumed.db.get("binding", moving["session_key"]) == moving
+        assert resumed.db.get("binding", Submit.model_validate(pending["submit"]).session_key)
+        assert resumed.db.binding_counts() == {"a": 1, moving["bucket_id"]: 1}
+    finally:
+        resumed.db.close()
+
+
+async def test_warm_submission_and_cancel_only_visit_the_current_session(service, monkeypatch):
+    register_bucket(service, "a")
+    await submit(service, "alice", "first")
+    await submit(service, "alice", "other", chat="other")
+    monkeypatch.setattr(service.db, "pending_requests", Mock(side_effect=AssertionError("full scan")))
+    writes = Mock(wraps=service.db.put)
+    monkeypatch.setattr(service.db, "put", writes)
+    await submit(service, "alice", "second")
+    # Only activity, the new input and its admission change on a warm, bound session.
+    assert [c.args[0] for c in writes.call_args_list] == ["bucket", "request", "request"]
+    assert not service.pool.reservations
+    command = await service.submit(
+        "web", Inbound(user_id="alice", chat_id="chat", request_id="stop", content="/cancel")
+    )
+    assert command["status"] == "completed"
+    for rid in ("first", "second"):
+        assert service.db.get("request", rid)["status"] == "cancelled"
+    assert not service.db.get("request", "other").get("result")
+    assert [b["chat_id"] for b in service.pool.bindings("a")] == ["other"]
 
 
 @pytest.mark.asyncio

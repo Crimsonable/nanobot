@@ -4,6 +4,47 @@ from agent_backend.journal import Journal
 from container_up.journal import ControlJournal
 
 
+def test_session_index_covers_legacy_inputs_isolation_and_rollback(tmp_path):
+    path = tmp_path / "control.sqlite"
+    legacy = Journal(path)
+    session = {"identity": {"frontend_id": "web", "user_id": "甲"}, "chat_id": "项目/一"}
+    try:
+        for rid, fields in [
+            ("queued", {}), ("accepted", {"result": None}), ("empty", {"result": {}}),
+            ("finished", {"result": {"status": "completed"}}),
+        ]:
+            legacy.put("request", rid, {"submit": session, **fields})
+        for rid, other in [
+            ("frontend", {"identity": {"frontend_id": "other", "user_id": "甲"}}),
+            ("user", {"identity": {"frontend_id": "web", "user_id": "乙"}}),
+            ("chat", {"chat_id": "项目/二"}),
+        ]:
+            legacy.put("request", rid, {"submit": {**session, **other}})
+    finally:
+        legacy.close()
+
+    db = ControlJournal(path)
+    try:
+        queries = []
+        db.db.set_trace_callback(queries.append)
+        assert db.session_has_pending(session)
+        ids = db.pending_request_ids(session)
+        db.db.set_trace_callback(None)
+        assert ids == ["queued", "accepted", "empty"]
+        for sql in queries:
+            plan = [r[3] for r in db.db.execute("EXPLAIN QUERY PLAN " + sql)]
+            assert any("SEARCH" in step and "pending_by_session" in step for step in plan), plan
+        with pytest.raises(RuntimeError, match="rollback"):
+            with db.transaction():
+                for rid in ids:
+                    db.put("request", rid, {"submit": session, "result": {"status": "cancelled"}})
+                assert not db.session_has_pending(session)
+                raise RuntimeError("rollback")
+        assert db.pending_request_ids(session) == ids
+    finally:
+        db.close()
+
+
 def test_bucket_queries_search_by_bucket_including_ordered_readback(tmp_path):
     db = ControlJournal(tmp_path / "control.sqlite")
     try:

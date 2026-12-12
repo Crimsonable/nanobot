@@ -220,7 +220,24 @@ async def test_repeated_observations_dedupe_per_request_and_resume_after_restart
         assert [f["data"]["id"] for f in h.service.events(rid, 0)] == ["evt-1"]
 
 
-async def test_event_pages_are_bounded_ordered_and_lossless(adapter):
+async def test_status_distinguishes_pending_admission_from_native_work_after_restart(adapter, monkeypatch):
+    await adapter.enqueue("queued")
+    await adapter.enqueue("running", sid="another")
+    await adapter.service.poll("running")
+    adapter.set_busy(False)
+    await adapter.restart_adapter()
+    service = adapter.service
+    monkeypatch.setattr(service.db, "pending_requests", Mock(side_effect=AssertionError("full scan")))
+    status = await service.status()
+    assert status["busy"] and status["pending_requests"] == 2
+    assert service.session_pending("ses_contract") and service.session_pending("another")
+    await service.cancel("queued")
+    status = await service.status()
+    assert not status["busy"] and status["pending_requests"] == 1
+    assert not service.session_pending("ses_contract") and service.session_pending("another")
+
+
+async def test_event_pages_are_bounded_ordered_and_lossless(adapter, monkeypatch):
     h = adapter
     await h.enqueue()
     h.driver.outputs["r"] = Observation(
@@ -232,6 +249,7 @@ async def test_event_pages_are_bounded_ordered_and_lossless(adapter):
     assert all(p["last_sequence"] == 600 for p in pages)
     assert [f["sequence"] for p in pages for f in p["events"]] == list(range(1, 601))
     h.service.finish(h.service.record("r"), Result(request_id="r", status="completed", content="第一行\r\n第二行"))
+    monkeypatch.setattr(h.service, "record", Mock(side_effect=AssertionError("loaded checkpoint on replay")))
     replay = await h.http.get("/v1/requests/r/events/stream?after=255")
     frames = [f for page in pages for f in page["events"] if f["sequence"] > 255]
     frames.extend((await h.events("r", 600))["events"])

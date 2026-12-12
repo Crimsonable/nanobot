@@ -29,7 +29,7 @@ jobs:
       - run: npm run typecheck --prefix opencode_plugin
       - run: python -m pytest tests -m 'not live' -q --cov --cov-branch --cov-report=xml --cov-report=html --junitxml=test-results.xml
       - name: Enforce adapter boundary coverage
-        run: python -m coverage report --include='agent_adapter/service.py,agent_adapter/server.py,agent_backend/protocol.py,agent_backend/adapter_client.py' --fail-under=90
+        run: python -m coverage report --include='agent_adapter/service.py,agent_adapter/journal.py,agent_adapter/server.py,agent_backend/protocol.py,agent_backend/adapter_client.py' --fail-under=90
       - run: npm test --prefix opencode_plugin
       - name: Fetch verified live engine
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live }}
