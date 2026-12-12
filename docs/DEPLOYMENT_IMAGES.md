@@ -11,7 +11,7 @@ export DOCKER_BUILDKIT=1
 bash scripts/vendor_opencode_backend.sh
 ```
 
-脚本下载并校验 OpenCode 2.3.2、bwrap 包和 Python wheels，并构建插件。Docker 构建仍需访问基础镜像、apt 和 Chromium 下载源。
+脚本下载并校验 OpenCode 2.5.1、bwrap 包和 Python wheels，并构建插件。OpenCode 可执行文件由宿主目录挂载，镜像标签描述工具链。Docker 构建仍需访问基础镜像、apt 和 Chromium 下载源。
 
 | 用途 | 是否必需 | 构建命令 |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ bash scripts/vendor_opencode_backend.sh
 
 | 核对项 | 命令 / 预期 |
 | --- | --- |
-| OpenCode 版本 | `vendor/opencode --version`，预期 2.3.2 |
+| OpenCode 版本 | `vendor/opencode --version`，本次构建预期 2.5.1 |
 | bwrap 版本 | `docker run --rm --entrypoint sh agent-opencode:adapter-v1-opencode-2.3.2-bwrap011 -c 'bwrap --version; dpkg-query -W bubblewrap; apt-mark showhold'` |
 | 固定 bwrap 包 | `bubblewrap=0.11.0-2+deb13u1`；目标节点仍需验证隔离和命令取消 |
 | Adapter 源码 | 桶仅挂载 `agent_adapter/` 与插件目录；`agent_backend/` 在构建桶镜像时安装，共享包更新须重建镜像；CU/Gateway 仍从交付源码加载共享包 |
@@ -160,7 +160,7 @@ sudo mv -f "$DEPLOY_ROOT/opencode/opencode.new" "$DEPLOY_ROOT/opencode/opencode"
 | `source/opencode_plugin/dist/index.mjs`、`permissions.mjs`、`policy.mjs` | 存在且可读 |
 | `source/opencode_plugin/package.json`、`snapshot.py` | 存在且可读 |
 | 各 frontend 的 `config/`、`app/templates/AGENTS.md`、`data/workspaces/<frontend>/` | 与总表条目一致 |
-| 每个可调度节点的 `opencode/opencode --version` | 2.3.2 |
+| 每个可调度节点的 `opencode/opencode --version` | 与目标环境的发布版本一致 |
 | 镜像标签、PVC、节点标签、总表路径 | 与所用清单一致 |
 
 主服务、asset-sync 和 MCP 的源码都通过 source 挂载提供；修改同步代码后，下一次 Job 加载新源码。SDK 或 Python 依赖变化时重建共享的 `agent-container-up` 镜像。已有环境的更新方法见[更新服务](DEPLOYMENT_MANUAL.md#更新服务)，不要用示例覆盖实际 common。

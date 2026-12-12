@@ -36,7 +36,9 @@ class AdapterService:
         self.report_result = report_result
         self.db = Journal(config.state_root / "adapter.sqlite")
         self.models = RequestModelStore(config.state_root)
-        self.locks, self.session_locks, self.tasks = {}, {}, {}
+        self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self.session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self.tasks = {}
         self.event_waiters: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
         self.resource_task = None
         self.db.db.execute("""CREATE TABLE IF NOT EXISTS adapter_events (

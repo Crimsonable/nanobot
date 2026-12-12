@@ -10,8 +10,8 @@ fi
 mkdir -p vendor/wheels
 bash scripts/vendor_bubblewrap.sh
 curl --fail --location --output vendor/opencode.tar.gz \
-  https://github.com/anomalyco/opencode/releases/download/v2.3.2/opencode-linux-x64.tar.gz
-echo '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0  vendor/opencode.tar.gz' | sha256sum -c -
+  https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz
+echo '44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def  vendor/opencode.tar.gz' | sha256sum -c -
 tar xzf vendor/opencode.tar.gz -C vendor
 (cd vendor && sha256sum opencode > opencode.sha256)
 (cd vendor && sha256sum -c opencode.sha256)

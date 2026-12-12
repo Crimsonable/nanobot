@@ -328,7 +328,7 @@ async def test_direct_native_queue_permissions_attachment_and_cancel(tmp_path):
             changed["model"] = "test/test2"
             model_file.write_text(json.dumps(changed))
             async with asyncio.timeout(15):
-                while (await native.call("GET", "/api/model/default"))["data"]["id"] != "test2":
+                while ((await native.call("GET", "/api/model/default"))["data"] or {}).get("id") != "test2":
                     await asyncio.sleep(0.1)
             reloaded = await submit("reload", "RELOAD", chat="fresh-model")
             assert reloaded["status"] == "completed", reloaded

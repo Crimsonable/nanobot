@@ -97,7 +97,7 @@ Gateway → CU → bucket 传递请求配置。插件按原生已投递输入选
 
 Gateway 仅在内存中转交模型配置；为支持执行恢复，CU 和目标 bucket 将模型配置加密保存在各自 `state_root/request-models/`，原生消息与业务记录只保存引用，不写入明文 key。此目录包含 `.key` 和加密文件，需要一并持久化和备份；丢失时请求失败，不回退到其他用户的配置。目录/文件在 Linux 下分别使用 0700/0600 权限；该加密不替代对运行时存储的访问控制。
 
-发布时同步更新 Gateway、CU 代码以及构建后的 `opencode_plugin`，并更新每个 frontend 的 `skills` 配置。原生版本保持 2.3.2；如果已有 bucket 曾移除 `OPENCODE_CONFIG_PROJECT_DISABLE`，需按[更新服务](#更新服务)中的命令更新 Deployment 模板并重建 Pod，以恢复该启动环境项。
+参考环境使用 2.5.1 引擎和对应的 `opencode_plugin`。升级前在桶停写时备份 runtime，保留旧引擎与插件，以便需要时恢复同一版本的数据库。已有 bucket 若曾移除 `OPENCODE_CONFIG_PROJECT_DISABLE`，需按[更新服务](#更新服务)中的命令更新 Deployment 模板并重建 Pod，以恢复该启动环境项。
 
 ## 应用同步规则
 

@@ -24,7 +24,7 @@ export async function renameBuiltinPrompts(ctx: Plugin.Context, event: SessionCo
       return {...part, text: part.text.replace(original, () => updated.join("\n\n"))}
     }
     if (part !== event.system[0] && part.text.startsWith("When you create a worktree ") &&
-        part.text.includes("tools.opencode.session_move")) {
+        /\btools\.opencode\.session[._]move\b/.test(part.text)) {
       return {...part, text: rename(part.text)}
     }
     return part

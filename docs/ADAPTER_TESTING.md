@@ -82,13 +82,13 @@ python -m coverage report --include='agent_adapter/service.py,agent_adapter/serv
 
 完整报告覆盖 Adapter、共享协议、Gateway、CU；HTML 位于 `htmlcov/index.html`。CI 对 Adapter 服务/HTTP/协议/客户端这一关键边界设置 **90%（含分支）** 总体门槛，其他模块完整报告但不以低门槛掩盖未覆盖项。Linux 是完整回归基准；Windows 跳过工作区用例会明显拉低全局覆盖率。
 
-`.github/workflows/ci.yml` 自动执行离线 Python 回归、静态检查、插件构建/typecheck/Node 测试并上传 JUnit、XML、HTML 报告。手动运行 workflow 并启用 `run_live`，会按 SHA256 校验后下载固定 OpenCode 2.3.2，再运行真实进程测试。
+`.github/workflows/ci.yml` 自动执行离线 Python 回归、静态检查、插件构建/typecheck/Node 测试并上传 JUnit、XML、HTML 报告。手动启用 `run_live` 后，CI 校验并下载 2.3.2 和 2.5.1，验证历史数据库原地升级、旧归档跨桶导入、冷启动模型覆盖及桶进程中断后的 SSE 回放。
 
 本地 Linux 验证：
 
 ```bash
 # 先准备固定版本 OpenCode、可用的 bwrap 和已构建插件
-OPENCODE_TEST_BINARY=/absolute/path/to/opencode python -m pytest tests -m live -q -rs
+OPENCODE_TEST_BINARY=/absolute/path/to/2.5.1/opencode OPENCODE_LEGACY_TEST_BINARY=/absolute/path/to/2.3.2/opencode python -m pytest tests -m live -q -rs
 ```
 
 仍需部署验收的边界：真实 Kubernetes/NFS/对象存储故障、各渠道远端 API、真实模型行为、长时间压力与多进程崩溃，不由内存 transport 或本地模型测试替代。另两个可选 MCP 项目保留各自测试入口，不混入主 Adapter 的契约计数。

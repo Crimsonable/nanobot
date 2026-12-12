@@ -1,6 +1,6 @@
 # Adapter 桶与 OpenCode Driver
 
-固定使用 [OpenCode 2.3.2](https://github.com/anomalyco/opencode/releases/tag/v2.3.2)。构建脚本校验发行包 SHA-256，OpenCode Driver 校验原生版本及数据库升级状态。升级 OpenCode 时同时验证原生协议和插件类型。
+构建脚本按 SHA-256 校验 [OpenCode 2.5.1](https://github.com/anomalyco/opencode/releases/tag/v2.5.1)。Driver 接受 2.3.2 和 2.5.1，启动时检查原生数据库迁移状态。前端继续使用冻结的 opencode-v1 事件结构和请求级 SSE 游标。
 
 ## 进程与职责
 

@@ -109,20 +109,17 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
         sid = uid("ses_")
         await native.create_session(sid, workspace, {"frontend_id": "web", "user_id": "alice", "identity_id": "test"})
         selection = (await native.session(sid)).get("model")
-        async with asyncio.timeout(20):
-            while True:
-                skills = await native.call("GET", "/api/skill", params={"location[directory]": str(workspace)})
-                skill_ids = {skill["id"] for skill in skills["data"]}
-                if "local-proof" in skill_ids:
-                    break
-                await asyncio.sleep(.1)
-        assert skill_ids.isdisjoint({"opencode", "report"})
         store = RequestModelStore(config.state_root)
         ref = store.save("first", RequestModel(provider=protocol, baseURL=endpoint + "/" + protocol + "/v1",
             apiKey="override-key", model="requested-model"))
         await native.submit({"session_id": sid, "message_id": uid("msg_")}, "FIRST",
             {"request_id": "first", "deadline_at": time.time() + 60, "model_config_ref": ref})
         await asyncio.wait_for(started.wait(), 20)
+        # No plugin/model catalogue warm-up before the first prompt.
+        assert calls[0]["provider"] == protocol
+        skills = await native.call("GET", "/api/skill", params={"location[directory]": str(workspace)})
+        skill_ids = {skill["id"] for skill in skills["data"]}
+        assert "local-proof" in skill_ids and skill_ids.isdisjoint({"opencode", "report"})
         # Enqueue the default request while the first model call is still streaming.
         await native.submit({"session_id": sid, "message_id": uid("msg_")}, "SECOND",
             {"request_id": "second", "deadline_at": time.time() + 60})
@@ -153,7 +150,7 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
         for body in primary_inputs:
             assert "running in pcc_agent" in body
             assert "Prefer /tmp/pcc_agent " in body
-            assert "tools.pcc_agent.session_move" in body
+            assert "tools.pcc_agent.session.move" in body or "tools.pcc_agent.session_move" in body
             assert "Business rule for OpenCode customers." in body
         for body in model_inputs:
             assert "<id>opencode</id>" not in body and "<id>report</id>" not in body

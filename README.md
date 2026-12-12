@@ -1,7 +1,7 @@
 # opencode_sv
 
 
-以 Agent Adapter Protocol 1.0 为执行边界的多用户渠道服务，目前提供 OpenCode 2.3.2 Driver。CU 统一调度 Pod；Pod 入口运行 Adapter，Adapter 启动、监控并关闭自己的 Agent 子进程。
+以 Agent Adapter Protocol 1.0 为执行边界的多用户渠道服务。OpenCode Driver 支持 2.5.1 及已有的 2.3.2 会话。CU 统一调度 Pod；Pod 入口运行 Adapter，Adapter 启动、监控并关闭自己的 Agent 子进程。
 
 ```text
 入站：渠道 → Gateway → CU → Adapter API → Agent Driver → Agent 子进程

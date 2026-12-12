@@ -6,6 +6,7 @@ from math import inf
 from agent_adapter.drivers.base import Observation
 from agent_adapter.drivers.opencode.events import SESSION_EVENTS, part_id, session_info, translate
 from agent_adapter.drivers.opencode.reply import accumulate, result_for, snapshot_events
+from agent_adapter.drivers.opencode.transport import compact_uploads
 from agent_backend.models import digest
 from agent_backend.protocol import AgentEvent
 
@@ -71,6 +72,11 @@ def project_observation(request_id, checkpoint, turn, tree, timelines, live_even
     output = Observation(checkpoint=state)
     seen = set(state.get("seen", []))
     projections = state.setdefault("projections", {})
+    # Old checkpoints can still carry inline uploads in their private tool state.
+    for projection in projections.values():
+        for part in projection.get("parts", {}).values():
+            if part.get("type") == "tool":
+                compact_uploads(part["state"])
     for info in tree:
         # Creation can predate the live connection. Seed lifecycle projection from the resource.
         projections.setdefault(info["id"], {}).setdefault("session", session_info(info))

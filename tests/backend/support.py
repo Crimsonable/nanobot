@@ -12,6 +12,8 @@ from agent_adapter.server import create_app
 
 
 class FakeNative:
+    version = "2.5.1"
+
     def __init__(self):
         self.sessions, self.history, self.inputs = {}, {}, {}
         self.deleted, self.submissions = [], []

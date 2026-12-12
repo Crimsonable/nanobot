@@ -11,6 +11,7 @@ from agent_adapter.drivers.opencode.transport import messages
 
 class OpenCode:
     def __init__(self, endpoint: dict):
+        self.version = None
         self.http = httpx.AsyncClient(base_url=endpoint["url"],
             auth=("opencode", endpoint["password"]), timeout=30, trust_env=False)
 
@@ -24,8 +25,9 @@ class OpenCode:
 
     async def ready(self):
         info = await self.call("GET", "/api/info")
-        if info["version"].removeprefix("v") != "2.3.2":
-            raise RuntimeError("OpenCode 2.3.2 is required")
+        self.version = info["version"].removeprefix("v")
+        if self.version not in {"2.3.2", "2.5.1"}:
+            raise RuntimeError("unsupported OpenCode version (expected 2.3.2 or 2.5.1)")
         state = await self.call("GET", "/api/experimental/migration/v1")
         if state["status"] == "error":
             raise RuntimeError("OpenCode storage migration failed")
@@ -51,6 +53,18 @@ class OpenCode:
 
     async def submit(self, native, text, metadata):
         sid, mid = native["session_id"], native["message_id"]
+        if metadata.get("model_config_ref"):
+            # Plugins initialize per workspace. A healthy server can still have an empty catalogue.
+            directory = (await self.session(sid))["location"]["directory"]
+            async with asyncio.timeout(10):
+                while True:
+                    plugins = await self.call("GET", "/api/plugin", params={"location[directory]": directory})
+                    managed = next((p for p in plugins["data"] if p.get("id") == "managed-bucket"), None)
+                    if managed is not None:
+                        if managed["state"]["status"] != "active":
+                            raise RuntimeError("managed model plugin failed to initialize")
+                        break
+                    await asyncio.sleep(0.1)
         # Native inbox IDs are durable idempotency keys, including after delivery.
         response = await self.http.post(f"/api/session/{sid}/prompt", json={
             "id": mid, "text": text, "metadata": {"managed": metadata}, "delivery": "queue"})
@@ -58,8 +72,10 @@ class OpenCode:
             pending = await self.inbox(sid)
             existing = next((p.get("payload", {}) for p in pending if p["id"] == mid), None)
             if existing is None:
-                timeline = await messages(self.http, sid, message_id=mid)
-                existing = timeline[0] if timeline else None
+                message = await self.http.get(f"/api/session/{sid}/message/{mid}")
+                if message.status_code != 404:
+                    message.raise_for_status()
+                    existing = message.json()["data"]
             if existing and existing.get("metadata", {}).get("managed") == metadata:
                 return
         response.raise_for_status()

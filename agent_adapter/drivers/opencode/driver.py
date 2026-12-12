@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import logging
 import os
@@ -20,7 +19,7 @@ from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.history import history_at_workspace, verify_history
 from agent_adapter.drivers.opencode.logger import SessionLogger
 from agent_adapter.drivers.opencode.observation import Turn, project_observation
-from agent_adapter.drivers.opencode.transport import compact_uploads, messages, sse
+from agent_adapter.drivers.opencode.transport import messages, sse
 from agent_backend.models import Result, StrictModel, Submit, digest
 from agent_backend.protocol import ProtocolError, Resources, SessionArchive, SessionInfo
 
@@ -52,10 +51,14 @@ class OpenCodeOptions(StrictModel):
 
 
 class OpenCodeDriver:
-    capabilities = {"sessions": True, "requests": True, "cancel": True, "snapshots": True,
-        "events": True, "recovery": True, "session_transfer": True, "request_model": True,
-        "resources": True, "artifacts": True, "subagents": True,
-        "archive_formats": ["opencode-2.3.2"]}
+    @property
+    def capabilities(self):
+        formats = ["opencode-2.3.2"]
+        if self.native.version == "2.5.1":
+            formats.append("opencode-2.5.1")
+        return {"sessions": True, "requests": True, "cancel": True, "snapshots": True,
+            "events": True, "recovery": True, "session_transfer": True, "request_model": True,
+            "resources": True, "artifacts": True, "subagents": True, "archive_formats": formats}
 
     def __init__(self, config, callback_token, *, native=None):
         self.config = config
@@ -84,7 +87,6 @@ class OpenCodeDriver:
         self.events = deque(maxlen=4096)
         self.changes = SessionChanges()
         self.question_timers: dict[tuple[str, str], asyncio.TimerHandle] = {}
-        self.resources = Resources()
         self.config_hash = None
         self.logger = SessionLogger(config.logging_file)
 
@@ -108,7 +110,6 @@ class OpenCodeDriver:
         return self.config.state_root / "opencode-runtime.json"
 
     async def configure(self, resources):
-        self.resources = resources
         base = json.loads(self.options.config_file.read_text(encoding="utf-8"))
         if not isinstance(base, dict):
             raise ValueError("engine configuration must be an object")
@@ -138,7 +139,8 @@ class OpenCodeDriver:
             entry = json.loads(manifest.read_text(encoding="utf-8")).get("exports", {}).get("./server")
             if not isinstance(entry, str) or not (self.options.plugin_dir / entry).is_file():
                 raise RuntimeError("managed engine plugin must be built before starting")
-            await self.configure(self.resources)
+            if self.config_hash is None:
+                await self.configure(Resources())
             self.config.adapter.context_root.mkdir(parents=True, exist_ok=True)
             env = {**os.environ, **self.environment()}
             env.pop("ADAPTER_TOKEN", None)
@@ -326,16 +328,12 @@ class OpenCodeDriver:
         return True
 
     async def observe(self, submit: Submit, checkpoint):
-        checkpoint = copy.deepcopy(checkpoint)
+        # Queue and idle bookkeeping only replace top-level fields.
+        checkpoint = checkpoint.copy()
         native = checkpoint["native"]
         root = native["session_id"]
         if "projections" not in checkpoint and await self._waiting(submit, checkpoint):
             return Observation(checkpoint=checkpoint)
-        # Older checkpoints can predate upload compaction.
-        for projection in checkpoint.get("projections", {}).values():
-            for part in projection.get("parts", {}).values():
-                if part.get("type") == "tool":
-                    compact_uploads(part["state"])
         history = await messages(self.native.http, root, message_id=native["message_id"])
         if not history:
             waiting = any(item["id"] == native["message_id"] for item in await self.native.inbox(root))
@@ -399,11 +397,11 @@ class OpenCodeDriver:
         if not await self.native.idle(tree):
             raise ProtocolError("SESSION_BUSY", "session has pending work")
         payload = [await self.native.export_session(info["id"]) for info in tree]
-        return SessionArchive(format="opencode-2.3.2", session_id=session_id,
+        return SessionArchive(format=f"opencode-{self.native.version}", session_id=session_id,
             owner=self.session_info(tree[0]).owner, digest=digest(payload), payload=payload)
 
     def validate_archive(self, archive):
-        if archive.format != "opencode-2.3.2" or archive.version != 1:
+        if archive.format not in self.capabilities["archive_formats"] or archive.version != 1:
             raise ProtocolError("ARCHIVE_INCOMPATIBLE", "unsupported session archive format")
         seen = set()
         for data in archive.payload:

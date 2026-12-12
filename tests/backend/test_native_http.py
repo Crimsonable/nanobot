@@ -7,6 +7,34 @@ from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.transport import messages, sse
 
 
+@pytest.mark.parametrize("status", ["active", "failed"])
+async def test_request_model_waits_for_workspace_plugin_before_enqueue(status):
+    calls = []
+
+    def respond(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/api/session/s":
+            return httpx.Response(200, json={"data": {"location": {"directory": "/user/work"}}})
+        if request.url.path == "/api/plugin":
+            assert request.url.params["location[directory]"] == "/user/work"
+            data = [] if len(calls) == 2 else [{"id": "managed-bucket", "state": {"status": status}}]
+            return httpx.Response(200, json={"data": data})
+        assert request.url.path == "/api/session/s/prompt" and status == "active"
+        return httpx.Response(200)
+
+    native = OpenCode({"url": "http://native", "password": "test"})
+    await native.close()
+    async with httpx.AsyncClient(base_url="http://native", transport=httpx.MockTransport(respond)) as native.http:
+        submit = native.submit({"session_id": "s", "message_id": "m"}, "first", {"model_config_ref": "ref"})
+        if status == "active":
+            await submit
+        else:
+            with pytest.raises(RuntimeError, match="managed model plugin"):
+                await submit
+    assert calls.count(("GET", "/api/plugin")) == 2
+    assert calls.count(("POST", "/api/session/s/prompt")) == (status == "active")
+
+
 @pytest.mark.parametrize("status", [204, 404, 409, 503])
 async def test_queue_wakeup_only_patches_existing_input(status):
     def respond(request):
@@ -89,7 +117,8 @@ async def test_conflict_requires_matching_persisted_native_input(delivered, same
             return httpx.Response(
                 200, json={"data": [] if delivered else [{"id": "input", "payload": existing}]}
             )
-        return httpx.Response(200, json={"data": [existing], "cursor": {}})
+        assert request.url.path == "/api/session/s/message/input"
+        return httpx.Response(200, json={"data": existing})
 
     native = OpenCode({"url": "http://native", "password": "test"})
     await native.http.aclose()

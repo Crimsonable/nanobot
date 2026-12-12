@@ -172,7 +172,7 @@ cp k8s/backend_nfs/asset-sync.yaml /tmp/opencode-asset-sync.yaml
 | `common/<frontend>/app/` | `/mnt/common/<frontend>/app/` | skills、docs、templates/AGENTS.md |
 | `data/workspaces/<frontend>/` | `/mnt/env/workspaces/<frontend>/` | 用户工作区，由服务继续创建用户子目录 |
 | `state/` | `/data` | control/gateway 数据库、runtime、请求模型加密文件 |
-| `opencode/opencode` | `/opt/opencode/opencode` | 独立可执行文件，版本 2.3.2 |
+| `opencode/opencode` | `/opt/agent/opencode` | 独立可执行文件，按目标环境固定版本 |
 
 初始化文件命令见[文件安装](DEPLOYMENT_IMAGES.md#4-安装源码程序和配置)。每个注册 frontend 都需准备上述 config/app/workspace；业务配置填写**容器路径**。
 
