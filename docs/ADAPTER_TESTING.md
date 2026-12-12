@@ -56,9 +56,11 @@ Windows 可执行跨后端契约、恢复和多数业务测试；工作区安全
 | B03 附件 | Adapter 流式转发与凭据、幂等合并、纯附件结果、取消不交付、root/终态/超时/大小/ID 校验、callback token 权限 | `backend/test_adapter_artifacts.py` |
 | B04 渠道与流 | Gateway 原样代理 SSE、断开释放 upstream、Web/QXT上传投递、异步结果、标题延迟、订阅失败日志与取消传播 | `backend/test_gateway*.py`, `test_channel_delivery.py`, `test_session_title.py`, 顶层 `test_gateway*.py` |
 | B05 工作区与资产 | 工作区鉴权、隔离、软/硬链接、原子提交、上传恢复、ZIP、权限；asset-sync 校验、回滚与多 frontend 配置 | `backend/test_workspace_api.py`, `asset_sync/test_asset_sync.py` |
+| B06 挂载文件并发 | 慢工作区不阻塞其他用户、登记冲突复查、重复取消时的写入顺序、模型密钥并发创建、资源刷新互斥 | `backend/test_file_io.py` |
 | D01 OpenCode 执行 | 子 agent 输出作为事件且不计入根回复/用量、下一输入边界、后台任务延迟完成、断线以完整 part 补齐而不伪造 delta | `backend/test_opencode_driver_contract.py` |
 | D02 原生进程与资源 | 仅监听回环、隔离 bucket token 与 callback token、启动前插件/权限检查、MCP 配置转换与删除、私有配置不被改写、SSE 多行解析 | `backend/test_opencode_driver_contract.py` |
 | D03 兼容投影/权限 | 文本/推理/tool/permission/question/compaction 投影、工具身份、分步用量、原生入队冲突与取消范围、模型上下文继承和 shell 文件权限 | `backend/test_legacy_events.py`, `test_native_reply.py`, `test_native_http.py`, `opencode_plugin/test.mjs` |
+| D04 增量处理 | 根会话与子会话增量和完整投影一致、提交失败重试、事件溢出、重连、定期核对、原生历史读取次数 | `backend/test_incremental_observation.py`, `test_opencode_upgrade_live.py` |
 | L01 真实进程 | Adapter 子进程启停、真实 HTTP/SSE、附件插件、持久化重放、原生队列/权限/子 agent、四种模型协议与请求覆盖 | `backend/test_adapter_live.py`, `test_native_buckets_live.py`, `test_request_model_live.py` |
 
 ## 增加一个 Agent 后端
@@ -108,6 +110,17 @@ TMPDIR=/dev/shm python -m scripts.benchmark_control --scheduler-only
 
 ## 调度与回放的回归约束
 
+- `test_bucket_pool.py` 检查稳定热桶每次提交只探测一次 Deployment、Pod 端点和 Adapter 就绪状态。准备会话期间 Pod 代次变化要重新检查。提交确认丢失后须刷新原桶端点，并沿用同一输入 ID。
 - CU 只在启动恢复时检查全部绑定。运行中在分配退出、请求完成或桶丢失时检查相应会话。只要存在预留、迁移或同一 frontend、用户、chat 下的未完成请求，绑定就必须保留。新增加的请求终止路径也要在同一事务内释放容量。
 - CU 的 `pending_by_session` 和 `bindings_by_bucket` 索引首次打开状态库时自动创建。测试覆盖旧记录、事务回滚、查询计划和跨会话隔离。大库升级前应测量首次打开耗时和磁盘余量。
 - Adapter 在同一事务内写入结果和唯一的 `adapter.result`。SSE 续传按事件序号读取，游标已到达或越过终态时返回空流。初始流仍按 `first_text_sequence` 记录首段文字。运行 `python -m pytest tests/backend/test_adapter_recovery.py tests/backend/test_control_journal.py tests/backend/test_bucket_pool.py -q` 可快速检查这些约束。
+
+## OpenCode 流式读取对比
+
+在具备上述 Linux 真实进程测试环境的机器上运行以下用例。本地模型每次等客户端收到上一段才输出下一段，共 12 段。用例核对公开事件顺序、最终正文，并记录每段送达时根会话消息历史接口的累计请求数。
+
+```bash
+OPENCODE_TEST_BINARY=/absolute/path/to/2.5.1/opencode python -m pytest tests/backend/test_opencode_upgrade_live.py -k streaming_native -q --log-cli-level=INFO
+```
+
+取日志中 `Native history reads at each delivered chunk` 最后一项减第一项，排除首次建会话和收尾的读取。生命周期事件及定期核对仍可能产生请求。该值用于比较原生 HTTP 调用量，端到端延迟需另行测量。
