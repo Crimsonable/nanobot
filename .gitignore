@@ -1,9 +1,15 @@
 # Project-specific
 .worktrees/
+.worktree/
 .assets
 .docs
 .env
 .web
+.orion
+
+# Claude / AI assistant artifacts
+docs/superpowers/
+docs/plans/
 
 # Python bytecode & caches
 *.pyc
@@ -17,15 +23,10 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
-botpy.log
-.venv_bridge_test
-nano.*.save
-container_up_runtime/
 .DS_Store
 uv.lock
 *.tar
 *.db
-zhicheng-hazard-report/
 */workspaces/
 .mypy_cache/
 .ruff_cache/
@@ -35,7 +36,6 @@ dmypy.json
 .tox/
 .nox/
 .hypothesis/
-common/
 
 # Build & packaging
 dist/
@@ -51,6 +51,7 @@ share/python-wheels/
 htmlcov/
 coverage.xml
 *.cover
+common/
 
 # Lock files (project policy)
 poetry.lock
@@ -83,7 +84,6 @@ Desktop.ini
 *.swp
 *.swo
 *~
-nano.*.save
 
 # Environment & secrets (keep examples tracked if needed)
 .env.*
@@ -95,3 +95,6 @@ logs/
 tmp/
 temp/
 *.tmp
+exp/
+.opencode-reference/
+vendor/

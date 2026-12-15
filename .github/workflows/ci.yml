@@ -1,37 +1,55 @@
-name: Test Suite
-
+name: Agent adapter tests
 on:
   push:
-    branches: [ main, nightly ]
   pull_request:
-    branches: [ main, nightly ]
-
+  workflow_dispatch:
+    inputs:
+      run_live:
+        description: Run the pinned OpenCode process and local model integration tests
+        type: boolean
+        default: false
+permissions:
+  contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
-
+    runs-on: ubuntu-22.04
     steps:
-    - uses: actions/checkout@v4
-
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ matrix.python-version }}
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@v4
-
-    - name: Install system dependencies
-      run: sudo apt-get update && sudo apt-get install -y libolm-dev build-essential
-
-    - name: Install all dependencies
-      run: uv sync --all-extras
-
-    - name: Lint with ruff
-      run: uv run ruff check nanobot --select F401,F841
-
-    - name: Run tests
-      run: uv run pytest tests/
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: python -m pip install -e '.[test]'
+      - run: ruff check agent_backend agent_adapter channel_gateway container_up tests --select F
+      - run: npm ci --prefix opencode_plugin
+      - run: npm run build --prefix opencode_plugin
+      - run: npm run typecheck --prefix opencode_plugin
+      - run: python -m pytest tests -m 'not live' -q --cov --cov-branch --cov-report=xml --cov-report=html --junitxml=test-results.xml
+      - name: Enforce adapter boundary coverage
+        run: python -m coverage report --include='agent_adapter/service.py,agent_adapter/journal.py,agent_adapter/server.py,agent_backend/protocol.py,agent_backend/adapter_client.py' --fail-under=90
+      - run: npm test --prefix opencode_plugin
+      - name: Fetch verified live engine
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live }}
+        run: |
+          mkdir -p /tmp/adapter-engine
+          cd /tmp/adapter-engine
+          curl --fail --location --retry 3 -o opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz
+          echo '44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def  opencode.tar.gz' | sha256sum -c -
+          tar xzf opencode.tar.gz
+      - name: Live process contracts
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live }}
+        env:
+          OPENCODE_TEST_BINARY: /tmp/adapter-engine/opencode
+        run: python -m pytest tests -m live -q -rs --junitxml=live-results.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adapter-test-reports
+          path: |
+            test-results.xml
+            live-results.xml
+            coverage.xml
+            htmlcov/
