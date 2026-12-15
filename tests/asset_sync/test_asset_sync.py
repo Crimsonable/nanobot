@@ -575,24 +575,27 @@ def test_snapshot_patterns_match_literal_file_names(setup, sdk):
     assert "references/[[]template].md" in sdk.downloads[0]["allow_patterns"]
 
 
-def test_cronjob_uses_current_cli_arguments():
+@pytest.mark.parametrize("environment,source_claim", [("formal", "opencode-formal-source-pvc"), ("reference", "opencode-source-pvc")])
+def test_cronjob_uses_current_cli_arguments(environment, source_claim):
     import yaml
 
     from asset_sync.__main__ import _parser
 
     root = Path(__file__).resolve().parents[2]
-    documents = list(yaml.safe_load_all((root / "k8s/backend_nfs/asset-sync.yaml").read_text(encoding="utf-8")))
+    documents = list(yaml.safe_load_all((root / f"deploy/environments/{environment}/k8s/asset-sync.yaml").read_text(encoding="utf-8")))
     assert [document["kind"] for document in documents] == ["CronJob"]
     pod = documents[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     container = pod["containers"][0]
     assert container["args"][:3] == ["python", "-m", "asset_sync"]
     args = _parser().parse_args(container["args"][3:])
     assert args.frontends == Path("/mnt/common/frontends.json")
-    backend = list(yaml.safe_load_all((root / "k8s/backend_nfs/backend.yaml").read_text(encoding="utf-8")))
+    backend = list(yaml.safe_load_all((root / f"deploy/environments/{environment}/k8s/backend.yaml").read_text(encoding="utf-8")))
     control = next(doc for doc in backend if doc["kind"] == "Deployment")
+    assert documents[0]["metadata"]["namespace"] == control["metadata"]["namespace"]
+    assert pod["nodeSelector"] == control["spec"]["template"]["spec"]["nodeSelector"]
     containers = control["spec"]["template"]["spec"]["containers"]
     assert {item["image"] for item in containers} == {container["image"]}
     assert container["workingDir"] == "/mnt/source"
     assert {"name": "source", "mountPath": "/mnt/source", "readOnly": True} in container["volumeMounts"]
     source = next(volume for volume in pod["volumes"] if volume["name"] == "source")
-    assert source["persistentVolumeClaim"] == {"claimName": "opencode-formal-source-pvc", "readOnly": True}
+    assert source["persistentVolumeClaim"] == {"claimName": source_claim, "readOnly": True}

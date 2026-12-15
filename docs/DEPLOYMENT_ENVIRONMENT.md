@@ -27,14 +27,14 @@
 
 | 项目 | 正式 NFS 环境 | 单节点示例环境 |
 | --- | --- | --- |
-| 清单 | `k8s/backend_nfs` | `k8s/opencode` |
+| 清单 | `deploy/environments/formal/k8s` | `deploy/environments/reference/k8s` |
 | namespace | `opencode-sv-formal` | `opencode-sv` |
 | 根目录 `DEPLOY_ROOT` | `/data/mnt/opencode-sv-formal` | `/data/opencode_backend_k8s` |
 | 节点标签 | `opencode-sv-formal=true`，166、168 | `opencode-runtime=true`，唯一节点 |
 | source / common / data | 166 本地目录，168 NFS 挂到同名路径 | 本地盘，或 Kubernetes NFS PV |
 | state / opencode | 共享到两节点 | 始终放唯一运行节点本地 |
 | PV | hostPath，无 nodeAffinity，依赖宿主机已挂载 NFS | local / NFS 二选一，state 固定 local |
-| 总表模板 | `k8s/backend_nfs/frontends.json.sample` | `config/opencode/frontends.json` |
+| 总表模板 | `deploy/environments/formal/common/frontends.json.sample` | `deploy/environments/reference/common/frontends.json` |
 
 以下 166=`192.168.199.166 / zcaj-166`，168=`192.168.199.168 / anquanzhouqi-168`，按现场替换。
 
@@ -112,7 +112,7 @@ sudo chmod 0711 "$DEPLOY_ROOT/common"
 sudo chmod 0700 "$DEPLOY_ROOT"/{data,state}
 ```
 
-| 存储选择 | `k8s/opencode/storage.yaml` 修改 |
+| 存储选择 | `deploy/environments/reference/k8s/storage.yaml` 修改 |
 | --- | --- |
 | 本地盘 | 保留 `&storage_backend local`；核对四个 local PV 的 hostPath |
 | NFS | 改为 `&storage_backend nfs`；三个 NFS PV 的 `server/path` 填实际 source、common、data 导出；state 保持 local |
@@ -145,10 +145,10 @@ sudo umount /mnt/opencode-nfs-check/{source,common,data}
 
 ### 单节点同步清单
 
-asset-sync 同样必须部署。仓库现成清单针对正式环境；在操作机复制后调整：
+asset-sync 同样必须部署。参考环境已有独立清单，本地盘模式可直接使用；NFS 模式按下表调整：
 
 ```bash
-cp k8s/backend_nfs/asset-sync.yaml /tmp/opencode-asset-sync.yaml
+export ASSET_SYNC_MANIFEST=deploy/environments/reference/k8s/asset-sync.yaml
 ```
 
 | 字段 | 单节点环境填写 |
@@ -160,7 +160,7 @@ cp k8s/backend_nfs/asset-sync.yaml /tmp/opencode-asset-sync.yaml
 | common 卷：NFS 模式 | 用 `nfs: {server: 实际NFS地址, path: /data/opencode_backend_k8s/common, readOnly: false}` 替换 hostPath；服务端 common 导出改为 rw，保留 UID 10001 写权限 |
 | `suspend` | 首次验证保持 true；验证成功后改 false |
 
-同步任务需写 common，不复用只读 common PVC；服务本身仍按只读方式挂载。后续部署使用 `/tmp/opencode-asset-sync.yaml`，并将现场清单妥善保存。
+同步任务需写 common，不复用只读 common PVC；服务本身仍按只读方式挂载。后续部署使用 `deploy/environments/reference/k8s/asset-sync.yaml`，并将现场清单妥善保存。
 
 ## 5. 文件与配置
 
@@ -202,6 +202,6 @@ cp k8s/backend_nfs/asset-sync.yaml /tmp/opencode-asset-sync.yaml
 
 ### 同步凭据
 
-资产平台地址为 `http://192.168.199.174:30011`。部署配置中的 `ZHICHENG_TOKEN` 只列变量名，kubectl 从部署进程的环境读取令牌。[部署配置](../config/asset-sync.env)
+资产平台地址为 `http://192.168.199.174:30011`。部署配置中的 `ZHICHENG_TOKEN` 只列变量名，kubectl 从部署进程的环境读取令牌。[部署配置](../deploy/shared/asset-sync.env)
 
 首次部署或轮换令牌时，在目标 namespace 写入 Secret `zhicheng-asset-sync`。手动和定时同步均从该 Secret 加载平台地址和令牌。[同步操作](DEPLOYMENT_OPERATIONS.md#6-手动与定时同步)

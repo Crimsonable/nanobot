@@ -27,3 +27,9 @@ vendor/opencode
 vendor/opencode.sha256
 .opencode-reference/
 tests/
+
+tmp/
+temp/
+htmlcov/
+coverage.xml
+deploy/local/

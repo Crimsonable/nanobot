@@ -106,7 +106,7 @@ Gateway 使用内存提交队列并逐连接转发上游 SSE，Adapter 提供重
 `frontends.json` 的条目使用 `bucket` 配置，包含原生二进制/端口/配置路径、workspace/common/state 路径、权限文件、bwrap 参数和附件限制。`gateway_url` 是 HTTP 地址。旧 runtime 配置块、RPC/health 端口、控制 WS 和 event_forwarding 配置已经移除。
 
 ```bash
-python -m container_up --check-config --config config/opencode/frontends.json
+python -m container_up --check-config --config deploy/environments/reference/common/frontends.json
 npm ci --prefix opencode_plugin
 npm run build --prefix opencode_plugin
 npm run typecheck --prefix opencode_plugin

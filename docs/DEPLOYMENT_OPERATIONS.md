@@ -6,7 +6,7 @@
 
 | 参数 | 正式 NFS 环境 | 单节点示例环境 |
 | --- | --- | --- |
-| 清单目录 | `k8s/backend_nfs` | `k8s/opencode` |
+| 清单目录 | `deploy/environments/formal/k8s` | `deploy/environments/reference/k8s` |
 | namespace | `opencode-sv-formal` | `opencode-sv` |
 | Gateway 对外端口 | **30080** | **30081** |
 | 节点标签 | `opencode-sv-formal=true` | `opencode-runtime=true`，仅一个节点 |
@@ -16,8 +16,8 @@
 
 ```bash
 export NS=opencode-sv-formal
-export MANIFEST_DIR=k8s/backend_nfs
-export ASSET_SYNC_MANIFEST=k8s/backend_nfs/asset-sync.yaml
+export MANIFEST_DIR=deploy/environments/formal/k8s
+export ASSET_SYNC_MANIFEST=deploy/environments/formal/k8s/asset-sync.yaml
 export NODE_IP=192.168.199.166
 export GATEWAY_URL="http://${NODE_IP}:30080"
 ```
@@ -26,13 +26,13 @@ export GATEWAY_URL="http://${NODE_IP}:30080"
 
 ```bash
 export NS=opencode-sv
-export MANIFEST_DIR=k8s/opencode
-export ASSET_SYNC_MANIFEST=/tmp/opencode-asset-sync.yaml
+export MANIFEST_DIR=deploy/environments/reference/k8s
+export ASSET_SYNC_MANIFEST=deploy/environments/reference/k8s/asset-sync.yaml
 export NODE_IP=REPLACE_WITH_NODE_IP
 export GATEWAY_URL="http://${NODE_IP}:30081"
 ```
 
-清单内已经写定 namespace、PVC 和节点标签，不能只靠 `kubectl -n` 将另一套清单切换到当前环境。单节点示例先按[环境准备](DEPLOYMENT_ENVIRONMENT.md#单节点同步清单)生成对应同步清单。
+清单内已经写定 namespace、PVC 和节点标签，不能只靠 `kubectl -n` 将另一套清单切换到当前环境。单节点示例先按[环境准备](DEPLOYMENT_ENVIRONMENT.md#单节点同步清单)核对对应同步清单。
 
 ## 2. 需要启动哪些组件
 
@@ -110,7 +110,7 @@ Pod Ready 只验证服务就绪；模型调用、会话和附件需做[业务验
   : "${ZHICHENG_TOKEN:?需要智诚平台访问令牌}"
   export ZHICHENG_TOKEN
   kubectl -n "$NS" create secret generic zhicheng-asset-sync \
-    --from-env-file=config/asset-sync.env --dry-run=client -o yaml | kubectl apply -f -
+    --from-env-file=deploy/shared/asset-sync.env --dry-run=client -o yaml | kubectl apply -f -
 ) || exit 1
 kubectl apply -f "$ASSET_SYNC_MANIFEST"
 JOB="asset-sync-manual-$(date +%Y%m%d%H%M%S)"

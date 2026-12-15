@@ -1,5 +1,5 @@
 # 与 engineering-scene-mcp 相同：opencode-sv namespace、存储节点、源码 PVC、NodePort。
-# 前置资源由 k8s/opencode/storage.yaml 提供。本服务的全部运行配置集中在下方 env 中。
+# 前置资源由 deploy/environments/reference/k8s/storage.yaml 提供。本服务的全部运行配置集中在下方 env 中。
 apiVersion: v1
 kind: Service
 metadata:
@@ -66,7 +66,7 @@ spec:
               value: "720"
             - name: CONTAINER_UP_CONNECT_TIMEOUT_SECONDS
               value: "10"
-            # 对接仓库 k8s/minio/minio.yaml 中的 S3 Service。
+            # 对接仓库 deploy/shared/minio/minio.yaml 中的 S3 Service。
             - name: MINIO_ENDPOINT
               value: "http://minio.minio.svc.cluster.local:9000"
             # 外部调用时填写调用方和 OpenCode 工具均可访问的 S3 地址，不带桶名。

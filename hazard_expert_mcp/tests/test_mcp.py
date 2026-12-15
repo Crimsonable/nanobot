@@ -26,7 +26,7 @@ def test_deployment_environment_and_production_lifespan(monkeypatch, deployment)
         assert list(compose["services"]) == ["hazard-expert-mcp"]
         env = compose["services"]["hazard-expert-mcp"]["environment"]
     else:
-        manifest = project.parent / "k8s/opencode/hazard-expert-mcp.yaml"
+        manifest = project.parent / "deploy/environments/reference/k8s/hazard-expert-mcp.yaml"
         resources = list(yaml.safe_load_all(manifest.read_text(encoding="utf-8")))
         service = next(item for item in resources if item["kind"] == "Service")
         workload = next(item for item in resources if item["kind"] == "Deployment")

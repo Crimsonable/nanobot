@@ -654,10 +654,10 @@ async def test_service_key_configuration_and_gateway_mounts():
     from agent_backend.config import load_frontends
 
     root = Path(__file__).resolve().parents[2]
-    for config in ("config/opencode/frontends.json", "k8s/backend_nfs/frontends.json.sample"):
+    for config in ("deploy/environments/reference/common/frontends.json", "deploy/environments/formal/common/frontends.json.sample"):
         loaded = load_frontends(root / config).control_config()
         assert loaded.workspace.api_key.get_secret_value()
-    for manifest in ("k8s/opencode/backend.yaml", "k8s/backend_nfs/backend.yaml"):
+    for manifest in ("deploy/environments/reference/k8s/backend.yaml", "deploy/environments/formal/k8s/backend.yaml"):
         deployment = next(
             d
             for d in yaml.safe_load_all((root / manifest).read_text())

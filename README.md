@@ -15,7 +15,7 @@
 - `agent_adapter`：桶内 HTTP 服务、请求与事件持久化、恢复、Driver 接口及 OpenCode 实现。原生 HTTP、SSE、ID、完成判定均封装于 Driver。
 - `asset_sync`：必需组件，按 frontend 的 `asset_sync` 开关，定时从智诚平台同步 skill 包与 MCP 配置；内容一致时不写文件。
 - `opencode_plugin`：pool 下读取用户权限、校验文件范围并包装 bwrap；individual 下不改写 shell 命令，文件权限由挂载执行。两种模式共用请求上下文和附件发布。会话执行、排队、取消、历史存储与模型配置加载由 OpenCode 负责。
-- `config/opencode/<frontend_id>/app/skills`：frontend 的技能与报告脚本。
+- `deploy/environments/reference/common/<frontend_id>/app/skills`：frontend 的技能与报告脚本。
 - `engineering_scene_mcp`：可选的工程场景分析服务。
 - `hazard_expert_mcp`：供业务客户端上传附件、调用 OpenCode 隐患分析的入口。
 
@@ -23,10 +23,12 @@
 
 ## 配置
 
-- [CU 与 Adapter 配置](config/opencode/frontends.json)
-- [OpenCode server](config/opencode/web-test/config/opencode-server.json)
-- [用户权限与目录范围](config/opencode/web-test/config/user-permissions.yaml)
-- [会话日志配置](config/opencode/web-test/config/session-logging.json)：按 frontend 控制思考、回复和工具日志，详见 [日志与 ID 约定](docs/SESSION_LOGGING.md)。
+部署文件统一放在 [deploy/](deploy/README.md)，按 `formal`（正式）和 `reference`（参考）环境分类；各环境包含 `k8s/` 清单和 `common/` 配置模板。
+
+- [CU 与 Adapter 配置](deploy/environments/reference/common/frontends.json)
+- [OpenCode server](deploy/environments/reference/common/web-test/config/opencode-server.json)
+- [用户权限与目录范围](deploy/environments/reference/common/web-test/config/user-permissions.yaml)
+- [会话日志配置](deploy/environments/reference/common/web-test/config/session-logging.json)：按 frontend 控制思考、回复和工具日志，详见 [日志与 ID 约定](docs/SESSION_LOGGING.md)。
 - [工作区文件 API](docs/WORKSPACE_API.md)：未对话用户也可访问工作区，支持目录、批量／文件夹上传、进度与重试、下载／ZIP、预览、重命名、搜索和删除；所有路由包含 frontend_id、user_id，统一使用固定 X-API-Key。
 
 `common/frontends.json` 是统一入口总表，Gateway/CU 可同时服务多个 frontend。每个条目的渠道、回调、MinIO、bucket 配置 和闲置 TTL 仅作用于该 frontend；基础设施参数放在总表的 control 中。每个 frontend 的配置统一放在 `common/<frontend_id>/config/`：`agent-resources.json` 配置通用 MCP/skills，Driver 私有的 `opencode-server.json` 配置默认模型/provider，`user-permissions.yaml` 配置用户权限。业务资料、skills 和模板分别放在同级 `app/` 下。权限 defaults 只影响该 frontend 的用户。
@@ -40,15 +42,15 @@ Adapter 合并 frontend 的资源和 Driver 私有配置后，通过 `OPENCODE_C
 安装 Python 依赖：`python -m pip install -e '.[test]'`。本地开发时修改配置中的路径与服务地址，运行需要 Linux、OpenCode 二进制和编译后的插件；pool shell 还需要 bwrap。
 
 ```bash
-python -m channel_gateway --config config/opencode/frontends.json
-python -m container_up --config config/opencode/frontends.json
+python -m channel_gateway --config deploy/environments/reference/common/frontends.json
+python -m container_up --config deploy/environments/reference/common/frontends.json
 
 # Kubernetes 部署下 bucket 由 CU 自动创建，不手动启动。
 ```
 
 发布镜像、离线资源、权限开关、附件链路、HTTP 接口与部署细节见 [运行说明](docs/OPENCODE_BACKEND_IMPLEMENTATION.md)。
 
-正式 NFS 环境清单在 `k8s/backend_nfs/`（入口 30080），单节点示例在 `k8s/opencode/`（入口 30081），MinIO 在 `k8s/minio/`。
+正式 NFS 环境清单在 `deploy/environments/formal/k8s/`（入口 30080），单节点示例在 `deploy/environments/reference/k8s/`（入口 30081），MinIO 在 `deploy/shared/minio/`。
 
 | 要做的事 | 文档 |
 | --- | --- |

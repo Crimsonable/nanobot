@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_publication_cleanup_uses_only_runtime_and_read_only_plugin_from_its_namespace():
-    for name in ("opencode", "backend_nfs"):
-        manifests = ROOT / "k8s" / name
+    for name in ("reference", "formal"):
+        manifests = ROOT / "deploy" / "environments" / name / "k8s"
         backend = next(item for item in yaml.safe_load_all((manifests / "backend.yaml").read_text(
             encoding="utf-8")) if item["kind"] == "Deployment" and item["metadata"]["name"] == "container-up")
         job = yaml.safe_load((manifests / "publication-cleanup.yaml").read_text(encoding="utf-8"))
@@ -32,9 +32,9 @@ def test_publication_cleanup_uses_only_runtime_and_read_only_plugin_from_its_nam
 
 
 def test_shared_instructions_use_the_bucket_container_mount():
-    config = load_frontends(ROOT / "config/opencode/frontends.json").frontend("web-test")
+    config = load_frontends(ROOT / "deploy/environments/reference/common/frontends.json").frontend("web-test")
     native = json.loads(
-        (ROOT / "config/opencode/web-test/config/opencode-server.json").read_text(encoding="utf-8")
+        (ROOT / "deploy/environments/reference/common/web-test/config/opencode-server.json").read_text(encoding="utf-8")
     )
     assert native["instructions"] == ["/mnt/common/web-test/app/templates/AGENTS.md"]
     deployment = BucketManager(config.control_config()).deployment(
@@ -50,12 +50,12 @@ def test_shared_instructions_use_the_bucket_container_mount():
 
 
 def test_services_mount_source_but_buckets_only_mount_adapter_and_plugin():
-    config = load_frontends(ROOT / "config/opencode/frontends.json").frontend("web-test")
+    config = load_frontends(ROOT / "deploy/environments/reference/common/frontends.json").frontend("web-test")
     workloads = []
     for path in [
-        "k8s/opencode/backend.yaml",
-        "k8s/opencode/engineering-scene-mcp.yaml",
-        "k8s/opencode/hazard-expert-mcp.yaml",
+        "deploy/environments/reference/k8s/backend.yaml",
+        "deploy/environments/reference/k8s/engineering-scene-mcp.yaml",
+        "deploy/environments/reference/k8s/hazard-expert-mcp.yaml",
     ]:
         workloads.extend(
             d
@@ -126,7 +126,7 @@ def test_services_mount_source_but_buckets_only_mount_adapter_and_plugin():
     )
     assert volume["hostPath"]["path"] == "/custom/opencode"
     native = yaml.safe_load(
-        (ROOT / "config/opencode/web-test/config/opencode-server.json").read_text(encoding="utf-8")
+        (ROOT / "deploy/environments/reference/common/web-test/config/opencode-server.json").read_text(encoding="utf-8")
     )
     assert native["update"] == "disable"
     assert native["skills"] == ["/mnt/common/web-test/app/skills", ".agents/skills"]
@@ -136,9 +136,9 @@ def test_services_mount_source_but_buckets_only_mount_adapter_and_plugin():
 
 
 def test_original_pvc_mounts_match_control_and_dynamic_buckets():
-    config = load_frontends(ROOT / "config/opencode/frontends.json").frontend("web-test")
+    config = load_frontends(ROOT / "deploy/environments/reference/common/frontends.json").frontend("web-test")
     docs = list(
-        yaml.safe_load_all((ROOT / "k8s/opencode/backend.yaml").read_text(encoding="utf-8"))
+        yaml.safe_load_all((ROOT / "deploy/environments/reference/k8s/backend.yaml").read_text(encoding="utf-8"))
     )
     control = next(d for d in docs if d["kind"] == "Deployment")
     runtime = BucketManager(config.control_config()).deployment(
@@ -203,9 +203,9 @@ def test_original_pvc_mounts_match_control_and_dynamic_buckets():
 
 
 def test_frontend_configuration_uses_common_pvc_without_global_credentials():
-    config = load_frontends(ROOT / "config/opencode/frontends.json").frontend("web-test")
+    config = load_frontends(ROOT / "deploy/environments/reference/common/frontends.json").frontend("web-test")
     docs = list(
-        yaml.safe_load_all((ROOT / "k8s/opencode/backend.yaml").read_text(encoding="utf-8"))
+        yaml.safe_load_all((ROOT / "deploy/environments/reference/k8s/backend.yaml").read_text(encoding="utf-8"))
     )
     control = next(d for d in docs if d["kind"] == "Deployment")
     runtime = BucketManager(config.control_config()).deployment(
@@ -220,17 +220,17 @@ def test_frontend_configuration_uses_common_pvc_without_global_credentials():
         )
         assert pod["automountServiceAccountToken"] is False
     cfg = config.bucket_config(
-        ROOT / "config/opencode/frontends.json", "opencode-bucket-web-test-0123456789ab"
+        ROOT / "deploy/environments/reference/common/frontends.json", "opencode-bucket-web-test-0123456789ab"
     )
     assert cfg.adapter.resources_file == Path("/mnt/common/web-test/config/agent-resources.json")
     assert cfg.permissions_file == Path("/mnt/common/web-test/config/user-permissions.yaml")
 
 
 def test_gateway_and_control_share_pod_with_distinct_service_ports():
-    config = load_frontends(ROOT / "config/opencode/frontends.json")
+    config = load_frontends(ROOT / "deploy/environments/reference/common/frontends.json")
     gateway = GatewaySettings()
     docs = list(
-        yaml.safe_load_all((ROOT / "k8s/opencode/backend.yaml").read_text(encoding="utf-8"))
+        yaml.safe_load_all((ROOT / "deploy/environments/reference/k8s/backend.yaml").read_text(encoding="utf-8"))
     )
     deployments = [d for d in docs if d["kind"] == "Deployment"]
     assert len(deployments) == 1
@@ -258,7 +258,7 @@ def test_gateway_and_control_share_pod_with_distinct_service_ports():
     assert gateway.control_url == f"http://127.0.0.1:{config.control.port}"
     assert config.control.state_root != gateway.state_root
     runtime = config.frontend("web-test").bucket_config(
-        ROOT / "config/opencode/frontends.json", "opencode-bucket-web-test-0123456789ab"
+        ROOT / "deploy/environments/reference/common/frontends.json", "opencode-bucket-web-test-0123456789ab"
     )
     assert runtime.gateway_url == "http://channel-gateway:8000"
     assert services["container-up"]["type"] == "ClusterIP"
@@ -273,7 +273,7 @@ def test_gateway_and_control_share_pod_with_distinct_service_ports():
 
 
 def test_local_nfs_selector_and_unified_server_paths():
-    source = (ROOT / "k8s/opencode/storage.yaml").read_text(encoding="utf-8")
+    source = (ROOT / "deploy/environments/reference/k8s/storage.yaml").read_text(encoding="utf-8")
     for backend in ["local", "nfs"]:
         manifest = yaml.safe_load(
             source.replace("&storage_backend local", "&storage_backend " + backend)
@@ -299,7 +299,7 @@ def test_local_nfs_selector_and_unified_server_paths():
 def test_bucket_upgrade_preserves_sleeping_and_running_replica_counts():
     from scripts.render_bucket_updates import render
 
-    config = load_frontends(ROOT / "config/opencode/frontends.json").frontend("web-test")
+    config = load_frontends(ROOT / "deploy/environments/reference/common/frontends.json").frontend("web-test")
     manager = BucketManager(config.control_config())
     current = [
         manager.deployment("opencode-bucket-web-test-0123456789ab", config.frontend_id, password="test"),

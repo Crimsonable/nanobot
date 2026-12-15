@@ -260,7 +260,7 @@ AI 生成文件通过 `publish_attachment` 调用 Adapter 转发 Gateway，Gatew
 
 ### 5.2 后端发布 AI 附件的配置
 
-在 `config/opencode/frontends.json` 对应 frontend 的 `attachment_storage` 中配置。以下是该字段示例，不是整个配置文件：
+在 `deploy/environments/reference/common/frontends.json` 对应 frontend 的 `attachment_storage` 中配置。以下是该字段示例，不是整个配置文件：
 
 ```json
 {

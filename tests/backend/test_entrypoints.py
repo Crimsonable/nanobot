@@ -10,7 +10,7 @@ from container_up.__main__ import main as control_main
 from container_up.bucket_manager import BucketManager
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE = ROOT / "config/opencode/frontends.json"
+EXAMPLE = ROOT / "deploy/environments/reference/common/frontends.json"
 
 
 @pytest.fixture

@@ -52,6 +52,7 @@ htmlcov/
 coverage.xml
 *.cover
 common/
+!/deploy/environments/*/common/
 
 # Lock files (project policy)
 poetry.lock
@@ -98,3 +99,9 @@ temp/
 exp/
 .opencode-reference/
 vendor/
+
+# Local deployment overrides and development environments
+/deploy/local/
+.venv-*/
+host_test_env/
+*.tar.sha256

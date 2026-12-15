@@ -18,8 +18,8 @@
 
 | 环境 | 清单 | namespace | Gateway 对外端口 |
 | --- | --- | --- | --- |
-| 正式 NFS 双节点 | `k8s/backend_nfs` | `opencode-sv-formal` | **30080** |
-| 单节点示例（本地盘 / NFS） | `k8s/opencode` | `opencode-sv` | **30081** |
+| 正式 NFS 双节点 | `deploy/environments/formal/k8s` | `opencode-sv-formal` | **30080** |
+| 单节点示例（本地盘 / NFS） | `deploy/environments/reference/k8s` | `opencode-sv` | **30081** |
 
 ## 更新服务
 

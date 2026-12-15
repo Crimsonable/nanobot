@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from agent_backend.config import FrontendConfig, StorageConfig, load_frontends
 from channel_gateway.web_im_tool import WebIMParser
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "config/opencode/frontends.json"
+EXAMPLE = Path(__file__).resolve().parents[2] / "deploy/environments/reference/common/frontends.json"
 
 
 def test_minimal_frontend_uses_deployment_defaults_without_bucket_credentials():
@@ -123,7 +123,7 @@ def test_kubernetes_mounts_same_frontend_and_uses_pod_identity():
     import yaml
 
     manifests = list(
-        yaml.safe_load_all((EXAMPLE.parents[2] / "k8s/opencode/backend.yaml").read_text())
+        yaml.safe_load_all((Path(__file__).resolve().parents[2] / "deploy/environments/reference/k8s/backend.yaml").read_text())
     )
     workloads = [m for m in manifests if m["kind"] in {"Deployment", "StatefulSet"}]
     for workload in workloads:

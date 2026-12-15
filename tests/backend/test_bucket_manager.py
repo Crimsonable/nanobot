@@ -10,7 +10,7 @@ import pytest
 from agent_backend.config import load_frontends
 from container_up.bucket_manager import BucketManager
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "config/opencode/frontends.json"
+EXAMPLE = Path(__file__).resolve().parents[2] / "deploy/environments/reference/common/frontends.json"
 BUCKET = "opencode-bucket-web-test-0123456789ab"
 
 

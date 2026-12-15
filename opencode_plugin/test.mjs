@@ -13,7 +13,7 @@ import { Config } from "@opencode/schema/config"
 import { createHash, createCipheriv, randomBytes } from "node:crypto"
 
 test("deployed model configuration uses only native V2 fields",()=>{
-  const config=JSON.parse(fs.readFileSync(new URL("../config/opencode/web-test/config/opencode-server.json",import.meta.url),"utf8"))
+  const config=JSON.parse(fs.readFileSync(new URL("../deploy/environments/reference/common/web-test/config/opencode-server.json",import.meta.url),"utf8"))
   Schema.decodeUnknownSync(Config.Info)(config,{onExcessProperty:"error"})
   assert.ok(config.skills.includes(".agents/skills"))
 })

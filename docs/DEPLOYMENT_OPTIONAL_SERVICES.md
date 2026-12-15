@@ -10,7 +10,7 @@
 | hazard-expert-mcp | 隐患分析业务入口 | `opencode-sv` | 8082 | NodePort **30088** |
 | 自建 MinIO | 附件对象存储；已有服务可复用 | `minio` | API 9000、控制台 9001 | hostNetwork，所在节点 **9000 / 9001** |
 
-两项 MCP 清单位于 `k8s/opencode/`。部署到正式环境前，复制并调整 namespace、source PVC、节点标签、Gateway 地址及 frontend ID；确认 NodePort 未被占用。以下命令按仓库原清单执行。
+两项 MCP 清单位于 `deploy/environments/reference/k8s/`。部署到正式环境前，复制并调整 namespace、source PVC、节点标签、Gateway 地址及 frontend ID；确认 NodePort 未被占用。以下命令按仓库原清单执行。
 
 ## 2. 准备镜像与配置
 
@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | engineering-scene-mcp | `docker build -f engineering_scene_mcp/Dockerfile -t opencode-sv-engineering-scene-mcp:v0.1.0 .` | source PVC、源码目录、8090 端口 |
 | hazard-expert-mcp | `docker build -f hazard_expert_mcp/Dockerfile -t hazard-expert-mcp:1.0.0 hazard_expert_mcp` | MCP 凭据、Gateway、frontend、MinIO，见[专用说明](../hazard_expert_mcp/README.md) |
-| MinIO | `docker pull minio/minio:latest` | 修改 `k8s/minio/minio.yaml` 中凭据、数据路径、节点；固定镜像版本时同步修改清单 |
+| MinIO | `docker pull minio/minio:latest` | 修改 `deploy/shared/minio/minio.yaml` 中凭据、数据路径、节点；固定镜像版本时同步修改清单 |
 
 每个启用的镜像单独导出一个包：
 
@@ -45,9 +45,9 @@ docker save -o ../opencode-delivery/minio.tar minio/minio:latest
 
 | 组件 | 启动命令 | 就绪检查 |
 | --- | --- | --- |
-| engineering-scene-mcp | `kubectl apply -f k8s/opencode/engineering-scene-mcp.yaml` | `kubectl -n opencode-sv rollout status deployment/engineering-scene-mcp --timeout=180s` |
-| hazard-expert-mcp | `kubectl apply -f k8s/opencode/hazard-expert-mcp.yaml` | `kubectl -n opencode-sv rollout status deployment/hazard-expert-mcp --timeout=180s` |
-| MinIO | `kubectl apply -f k8s/minio/minio.yaml` | `kubectl -n minio rollout status deployment/minio --timeout=180s` |
+| engineering-scene-mcp | `kubectl apply -f deploy/environments/reference/k8s/engineering-scene-mcp.yaml` | `kubectl -n opencode-sv rollout status deployment/engineering-scene-mcp --timeout=180s` |
+| hazard-expert-mcp | `kubectl apply -f deploy/environments/reference/k8s/hazard-expert-mcp.yaml` | `kubectl -n opencode-sv rollout status deployment/hazard-expert-mcp --timeout=180s` |
+| MinIO | `kubectl apply -f deploy/shared/minio/minio.yaml` | `kubectl -n minio rollout status deployment/minio --timeout=180s` |
 
 | 检查项 | 命令 |
 | --- | --- |

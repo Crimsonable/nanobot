@@ -35,12 +35,12 @@ Compose 将项目源码只读挂载到 `/mnt/source`，镜像以 UID 10001 运�
 
 ## Kubernetes 部署
 
-使用仓库根目录的 [`k8s/opencode/hazard-expert-mcp.yaml`](../k8s/opencode/hazard-expert-mcp.yaml)。
+使用仓库根目录的 [`deploy/environments/reference/k8s/hazard-expert-mcp.yaml`](../deploy/environments/reference/k8s/hazard-expert-mcp.yaml)。
 与 engineering MCP 一样，采用 `opencode-sv` Namespace、`opencode-runtime=true` 节点选择、`opencode-source-pvc` 只读源码挂载和 NodePort Service。
 集群部署的全部运行配置位于该 YAML 的 Deployment `env` 中，无需额外 ConfigMap、Secret 或 JSON 配置文件。
 Compose 与 Kubernetes 是两种部署入口，分别编辑各自的环境变量。
 
-1. 按 [OpenCode 部署说明](../k8s/opencode/README.md) 准备 `storage.yaml` 中的 Namespace/PVC 和 `backend.yaml` 中的 Gateway/CU Pod，目标节点具有 `opencode-runtime=true` 标签。
+1. 按 [OpenCode 部署说明](../deploy/environments/reference/README.md) 准备 `storage.yaml` 中的 Namespace/PVC 和 `backend.yaml` 中的 Gateway/CU Pod，目标节点具有 `opencode-runtime=true` 标签。
 2. 将本目录同步到源码 PVC 根目录下的 `hazard_expert_mcp/`，使容器中的 `/mnt/source/hazard_expert_mcp/hazard_expert_mcp/app.py` 存在。与 engineering MCP 相同，Kubernetes 从挂载的源码目录启动。源目录和文件需允许镜像的 UID 10001 读取。
 3. 修改清单中的镜像地址、`CONTAINER_UP_FRONTEND_ID`、MCP 服务访问凭证和 MinIO 凭证；存储桶必须已创建。默认后端为 `http://channel-gateway.opencode-sv.svc.cluster.local:8000`，调用 Gateway 不需要 API key。
 4. 外部客户端需要下载附件时，设置 `MINIO_DOWNLOAD_ENDPOINT` 为双方可访问的 S3 地址。
@@ -50,7 +50,7 @@ Compose 与 Kubernetes 是两种部署入口，分别编辑各自的环境变量
 ```bash
 docker build -f hazard_expert_mcp/Dockerfile -t hazard-expert-mcp:1.0.0 hazard_expert_mcp
 # 将镜像推送到集群可访问的仓库并更新 YAML 的 image，或导入目标节点的容器运行时。
-kubectl apply -f k8s/opencode/hazard-expert-mcp.yaml
+kubectl apply -f deploy/environments/reference/k8s/hazard-expert-mcp.yaml
 kubectl rollout status deployment/hazard-expert-mcp -n opencode-sv
 kubectl logs -n opencode-sv deployment/hazard-expert-mcp -f
 ```

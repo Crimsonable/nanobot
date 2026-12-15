@@ -39,7 +39,8 @@ tar -czf ../opencode-delivery/agent-source.tar.gz \
   --exclude=__pycache__ --exclude='*.pyc' --exclude='*.egg-info' \
   --exclude=.pytest_cache --exclude=.ruff_cache --exclude=.mypy_cache --exclude=.cache \
   --exclude=host_test_env --exclude=container_up_runtime --exclude='.env*' \
-  --exclude=.worktree --exclude=.worktrees --exclude='./dist' .
+  --exclude=.worktree --exclude=.worktrees --exclude='./dist' \
+  --exclude='./tmp' --exclude='./temp' --exclude='./htmlcov' --exclude=coverage.xml --exclude='./deploy/local' .
 cp vendor/opencode ../opencode-delivery/opencode
 tar -tzf ../opencode-delivery/agent-source.tar.gz | grep -E 'opencode_plugin/(dist/|package.json|snapshot.py)'
 ```
@@ -56,7 +57,7 @@ tar -tzf ../opencode-delivery/agent-source.tar.gz | grep -E 'opencode_plugin/(di
 | `agent-container-up.tar`、`agent-opencode.tar` 及各自 `.sha256` | 每个可调度节点的 `/tmp/opencode-delivery/` | 正式环境 166、168 均导入这两个独立包 |
 | `agent-source.tar.gz` | 文件存储机的 `/tmp/opencode-delivery/` | 正式环境是 166；单节点 NFS 是其存储机 |
 | `opencode` | 安装目标的 `/tmp/opencode-delivery/` | 正式环境在 166 安装到共享目录；单节点环境安装到运行节点本地 |
-| 同版本 `k8s/` 清单 | kubectl 操作机 | 保留现场修改的 namespace、路径、地址 |
+| 同版本 `deploy/environments/<环境>/k8s/` 清单 | kubectl 操作机 | 保留现场修改的 namespace、路径、地址 |
 
 传输示例：先 `ssh USER@HOST 'mkdir -p /tmp/opencode-delivery'`，再 `scp ../opencode-delivery/文件名 USER@HOST:/tmp/opencode-delivery/`。
 
@@ -87,14 +88,14 @@ sha256sum -c "$IMAGE_TAR.sha256"
 
 ```bash
 export DEPLOY_ROOT=/data/mnt/opencode-sv-formal
-export REGISTRY_TEMPLATE=k8s/backend_nfs/frontends.json.sample
+export REGISTRY_TEMPLATE=deploy/environments/formal/common/frontends.json.sample
 export FRONTENDS='qxt-main qxt-zb web-main web-wd web-stream web-yk'
 ```
 
 | 单节点示例改用 | 值 |
 | --- | --- |
 | `DEPLOY_ROOT` | `/data/opencode_backend_k8s` |
-| `REGISTRY_TEMPLATE` | `config/opencode/frontends.json` |
+| `REGISTRY_TEMPLATE` | `deploy/environments/reference/common/frontends.json` |
 | `FRONTENDS` | `web-test` |
 
 ```bash
@@ -102,8 +103,8 @@ sudo tar -xzf /tmp/opencode-delivery/agent-source.tar.gz -C "$DEPLOY_ROOT/source
 sudo cp -n "$DEPLOY_ROOT/source/$REGISTRY_TEMPLATE" "$DEPLOY_ROOT/common/frontends.json"
 for FE in $FRONTENDS; do
   sudo mkdir -p "$DEPLOY_ROOT/common/$FE"/{config,app} "$DEPLOY_ROOT/data/workspaces/$FE"
-  sudo cp -rn "$DEPLOY_ROOT/source/config/opencode/web-test/config/." "$DEPLOY_ROOT/common/$FE/config/"
-  sudo cp -rn "$DEPLOY_ROOT/source/config/opencode/web-test/app/." "$DEPLOY_ROOT/common/$FE/app/"
+  sudo cp -rn "$DEPLOY_ROOT/source/deploy/environments/reference/common/web-test/config/." "$DEPLOY_ROOT/common/$FE/config/"
+  sudo cp -rn "$DEPLOY_ROOT/source/deploy/environments/reference/common/web-test/app/." "$DEPLOY_ROOT/common/$FE/app/"
   sudo mkdir -p "$DEPLOY_ROOT/common/$FE/app"/{docs,skills,templates}
   sudo sed -i "s@/mnt/common/web-test/@/mnt/common/$FE/@g" "$DEPLOY_ROOT/common/$FE/config/opencode-server.json"
   if ! sudo test -f "$DEPLOY_ROOT/common/$FE/app/templates/AGENTS.md"; then
