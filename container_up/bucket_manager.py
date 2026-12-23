@@ -155,6 +155,11 @@ class BucketManager:
             "readinessProbe": {"httpGet": self.probe(runtime, password)},
             "livenessProbe": {"httpGet": self.probe(runtime, password)},
         }
+        probes = pool.frontend_probes.get(frontend_id)
+        if probes is not None:
+            for name in ("startupProbe", "readinessProbe", "livenessProbe"):
+                container[name]["timeoutSeconds"] = probes.timeout_seconds
+            container["livenessProbe"]["failureThreshold"] = probes.liveness_failure_threshold
         deployment = {"apiVersion": "apps/v1", "kind": "Deployment",
                 "metadata": {"name": bucket_id, "namespace": pool.namespace, "labels": pod_labels,
                              "annotations": annotations},

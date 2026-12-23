@@ -26,6 +26,20 @@ CU 在一次分配期间保留桶的使用权，复用这次就绪检查确认�
 
 Adapter 持久化原生投影 checkpoint、标准事件和最终快照，重启后继续未完成请求。会话锁覆盖创建、迁移和提交，不覆盖整个执行期。asset-sync 写入中立资源文件，Driver 合并原生配置并原子更新其有效配置文件。
 
+### 子任务归属与重启后的请求收尾
+
+Adapter 重启后会继续观察历史请求。OpenCode 2.5.1 的普通 `serve` 启动路径没有注册托管服务的[重启恢复流程](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/server/src/process.ts#L132-L137)。进程停机时原生执行可以[保留恢复标记和后台任务](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/execution.ts#L174-L185)。[任务列表](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/job/list.ts)同时读取持久化记录和当前进程内的任务。列表中的 `running` 需要结合当前进程的活跃会话、队列和最后进展时间核实。
+
+Driver 按子输入的 `metadata.managed.request_id` 过滤本轮事件、日志和执行状态。复用子会话时，按每次输入划分消息，结合任务开始时间区分同一子会话的旧任务。显式取消只中断能确认属于本次请求的子会话，处理完子会话后再次检查根输入。桶回收、会话迁移和队首唤醒仍检查整个相关范围，其他请求的活动仍然有效。
+
+Adapter 在自己启动的普通 `serve` 就绪后、恢复请求前，记下当时的 `running` 子任务。识别同一次执行使用任务 ID、父子会话 ID 和原生开始时间。只有启动时就存在的任务，或本次执行已写入 `idle` 的子任务，才进入残留检查。
+
+1. 确认相关会话没有活跃执行，核对父子关系、子输入队列、待答表单和最近消息。重启遗留的子会话若持续返回 404，也需要走同一观察流程。
+2. 至少两次检查相隔 60 秒以上，任务信息、子会话时间和最近消息持续不变，才忽略残留标记。相关执行重新活跃、产生新事件或检查失败时重新计时。提交前再次读取任务和活跃会话，发现变化就重新检查。
+3. 根据持久化历史恢复结果。子任务已成功结束时保留主会话结果。若子任务中断且主会话原可判成功，返回 `failed / NATIVE_SUBAGENT_INTERRUPTED` 并保留已有正文。根输入缺失或未完成仍按原有规则返回 `NATIVE_INPUT_MISSING` 或 `NATIVE_EXECUTION_INTERRUPTED`。前端以持久化的 `adapter.result` 为终态。
+
+60 秒只用于复核残留，不限制正常执行时长。本进程中尚未结束的子任务即使长时间没有输出也会继续等待。已有请求截止时间、用户取消和工具自身超时仍然生效。探测不会重发提示、取消原生任务或直接读写原生数据库。原生列表可能仍显示旧记录，排查时可用 Adapter 日志中的 `Ignoring inactive subagent job` 对照子会话 ID 和开始时间，并复核请求状态、SSE 终态及桶的 `busy`。升级引擎或改变启动模式时需重新验证重启恢复语义。
+
 ## 权限与 shell
 
 插件读取 `MANAGED_BUCKET` 中的启动参数，从原生会话取身份，从当前原生输入取请求和截止时间。两种模式都在使用权限时直接读取挂载的权限文件，支持 JSON 和 YAML，defaults 与匹配 frontend/user 的 overrides 合并。individual 的 CU 也在每次生成 Deployment 时读取该文件并生成挂载；权限内容不写入桶记录或环境变量，不保留 `individual_policy` 快照。

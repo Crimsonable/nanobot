@@ -8,7 +8,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from Crypto.Cipher import AES
@@ -16,6 +16,10 @@ from pydantic import ConfigDict, Field, SecretStr, field_validator, model_valida
 
 from agent_backend.file_io import file_io
 from agent_backend.models import StrictModel
+
+Modality = Literal["text", "image", "audio", "video", "pdf"]
+Modalities = Annotated[list[Modality], Field(min_length=1, json_schema_extra={"uniqueItems": True})]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
 class RequestModel(StrictModel):
@@ -26,6 +30,17 @@ class RequestModel(StrictModel):
     model: str = Field(min_length=1, max_length=500)
     context_window: int = Field(default=32768, alias="contextWindow", strict=True, ge=1)
     max_output_tokens: int = Field(default=8192, alias="maxOutputTokens", strict=True, ge=1)
+    # Omit unset overrides on the wire to keep existing request fingerprints stable.
+    name: str | None = Field(default=None, min_length=1, max_length=500, exclude_if=lambda v: v is None)
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, alias="reasoningEffort", exclude_if=lambda v: v is None
+    )
+    input_modalities: Modalities | None = Field(
+        default=None, alias="inputModalities", exclude_if=lambda v: v is None
+    )
+    output_modalities: Modalities | None = Field(
+        default=None, alias="outputModalities", exclude_if=lambda v: v is None
+    )
 
     @field_validator("base_url")
     @classmethod
@@ -48,11 +63,18 @@ class RequestModel(StrictModel):
             raise ValueError("apiKey must be a nonempty HTTP header credential")
         return value
 
-    @field_validator("model")
+    @field_validator("model", "name")
     @classmethod
-    def model_name(cls, value: str) -> str:
-        if not value.strip() or any(ord(char) < 32 for char in value):
-            raise ValueError("model must be a nonempty model ID")
+    def model_name(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or any(ord(char) < 32 for char in value)):
+            raise ValueError("model ID and display name must be nonempty single-line strings")
+        return value
+
+    @field_validator("input_modalities", "output_modalities")
+    @classmethod
+    def unique_modalities(cls, value: Modalities | None) -> Modalities | None:
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("modalities must not contain duplicates")
         return value
 
     @model_validator(mode="after")

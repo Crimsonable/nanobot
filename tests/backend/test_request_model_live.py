@@ -111,7 +111,9 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
         selection = (await native.session(sid)).get("model")
         store = RequestModelStore(config.state_root)
         ref = store.save("first", RequestModel(provider=protocol, baseURL=endpoint + "/" + protocol + "/v1",
-            apiKey="override-key", model="requested-model"))
+            apiKey="override-key", model="requested-model", name="Display name",
+            reasoningEffort="high" if protocol in {"openai-compatible", "openai"} else None,
+            inputModalities=["text"], outputModalities=["text"]))
         await native.submit({"session_id": sid, "message_id": uid("msg_")}, "FIRST",
             {"request_id": "first", "deadline_at": time.time() + 60, "model_config_ref": ref})
         await asyncio.wait_for(started.wait(), 20)
@@ -148,6 +150,10 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
         assert any("<id>local-proof</id>" in body for body in model_inputs)
         primary_inputs = [body for body in model_inputs if "<id>local-proof</id>" in body]
         for body in primary_inputs:
+            if protocol == "openai-compatible":
+                assert json.loads(body)["reasoning_effort"] == "high"
+            if protocol == "openai":
+                assert json.loads(body)["reasoning"]["effort"] == "high"
             assert "running in pcc_agent" in body
             assert "Prefer /tmp/pcc_agent " in body
             assert "tools.pcc_agent.session.move" in body or "tools.pcc_agent.session_move" in body
@@ -161,6 +167,7 @@ async def test_request_model_drivers_queue_default_and_workspace_skills(tmp_path
             assert "default-key" not in json.dumps(call) and "default-header-secret" not in json.dumps(call)
             assert call["body"].get("model") in {"requested-model", "peer-model"} if protocol != "google" else "requested-model" in call["path"]
         assert all(call["headers"]["authorization"] == "Bearer default-key" and call["body"]["model"] == "default" for call in defaults)
+        assert all("reasoning_effort" not in call["body"] for call in defaults)
         assert "override-key" not in json.dumps(history)
         assert (await native.session(sid)).get("model") == selection
         if peer_sid:

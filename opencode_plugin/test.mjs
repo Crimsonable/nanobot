@@ -30,9 +30,9 @@ test("request routes preserve credentials across queued inputs and child prompts
     opencode:{port:4096,config_file:path.join(root,"model.json"),plugin_dir:path.join(root,"plugin"),context_root:path.join(root,"context")},
     sandbox:{},limits:{file_bytes:1000,spool_bytes:10000}})
   let input
-  function select(id,provider) {
+  function select(id,provider,options={}) {
     const reference=createHash("sha256").update(id).digest("hex")
-    const model={provider,baseURL:"https://"+id+".example/v1",apiKey:id+"-secret",model:id+"-model",contextWindow:32768,maxOutputTokens:8192}
+    const model={provider,baseURL:"https://"+id+".example/v1",apiKey:id+"-secret",model:id+"-model",contextWindow:32768,maxOutputTokens:8192,...options}
     const nonce=randomBytes(12),cipher=createCipheriv("aes-256-gcm",key,nonce)
     cipher.setAAD(Buffer.from(reference))
     const ciphertext=Buffer.concat([cipher.update(JSON.stringify(model)),cipher.final()])
@@ -50,9 +50,16 @@ test("request routes preserve credentials across queued inputs and child prompts
     permission:{hook:async()=>{}},skill:{transform:async fn=>fn({list:()=>[]})},
     tool:{hook:async()=>{},transform:async fn=>fn({list:()=>[],add:()=>{}})}}
   await plugin.setup(ctx)
-  const first=select("first","openai-compatible")
+  const first=select("first","openai-compatible",{name:"Display name",contextWindow:1048576,maxOutputTokens:327680,
+    reasoningEffort:"high",inputModalities:["text","pdf"],outputModalities:["text","audio"]})
   const primary={sessionID:"root",kind:"primary",model:{providerID:"default",id:"default-model"}}
   await hooks["experimental.model.resolve"](primary)
+  const registered=registrations[0]
+  assert.equal(registered.modelID,"first-model")
+  assert.equal(registered.name,"Display name")
+  assert.deepEqual(registered.limit,{context:1048576,output:327680})
+  assert.deepEqual(registered.settings,{apiKey:false,baseURL:"https://first.example/v1",transport:"http",reasoningEffort:"high"})
+  assert.deepEqual(registered.capabilities,{tools:true,input:["text","pdf"],output:["text","audio"]})
   const child={sessionID:"child",metadata:{}}
   await hooks.prompt(child)
   assert.equal(child.metadata.managed.model_config_ref,first)
@@ -75,6 +82,9 @@ test("request routes preserve credentials across queued inputs and child prompts
   assert.equal(primary.headers.authorization,"Bearer first-secret")
   assert.equal(primary.baseURL,"https://first.example/v1")
   assert.equal(registrations.length,2)
+  assert.equal(registrations[1].name,"second-model")
+  assert.equal(Object.hasOwn(registrations[1].settings,"reasoningEffort"),false)
+  assert.deepEqual(registrations[1].capabilities,{tools:true,input:["text","image"],output:["text"]})
   assert.ok(!JSON.stringify(registrations).includes("-secret"))
   input={request_id:"default",deadline_at:Date.now()/1000+60}
   const defaults={sessionID:"root",kind:"primary",model:{providerID:"default",id:"default-model"},headers:{authorization:"default-key"}}

@@ -77,7 +77,7 @@ async def sse(response):
             data.append(line[5:].removeprefix(" "))
 
 
-async def messages(client, session_id, *, message_id=None, since=None):
+async def messages(client, session_id, *, message_id=None, since=None, through_user=False):
     """Read the native projected timeline, newest pages first to bound history reads."""
     # Keep previous turns (including old, unredacted uploads) out of the
     # common first read. The cursor still covers arbitrarily long turns.
@@ -88,14 +88,27 @@ async def messages(client, session_id, *, message_id=None, since=None):
         response.raise_for_status()
         page = response.json()
         del response
+        done = False
         for message in page["data"]:
+            if through_user:
+                # Scan beyond the visible window only for its owning input.
+                # Avoid retaining or projecting earlier large tool outputs.
+                before = since is None or message["time"]["created"] < since
+                if message["type"] == "user" and (before or message["time"]["created"] == since):
+                    result.append(message)
+                    done = True
+                    break
+                if before:
+                    continue
             if message.get("type") == "assistant":
                 for part in message.get("content", []):
                     if part.get("type") == "tool":
                         compact_uploads(part["state"])
-        result.extend(page["data"])
-        if any(m["id"] == message_id or (since is not None and m["time"]["created"] < since)
-               for m in page["data"]):
+            result.append(message)
+        if not through_user:
+            done = any(m["id"] == message_id or (since is not None and m["time"]["created"] < since)
+                       for m in page["data"])
+        if done:
             break
         cursor = page.get("cursor", {}).get("next")
         if not cursor:

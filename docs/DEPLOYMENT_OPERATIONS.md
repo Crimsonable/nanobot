@@ -49,6 +49,22 @@ Gateway 与 CU 共用一个 Pod，固定 **1 副本**；asset-sync 在独立 Job
 
 业务 bucket 的自动回收以原生 OpenCode 状态为准。`pending_requests > 0` 不等于正在执行；应同时核对 Adapter `busy`、原生 active/inbox/job 与 CU 桶记录的 `native_idle_since`。有待消费 inbox 的实例仍保持运行；回收只将 Deployment 缩到 0，保留状态卷和工作区。`instance_idle_ttl_seconds: 0` 禁用自动回收。日志 `bucket retired after native idle` 表示完成一次原生空闲回收。
 
+### 按 frontend 设置桶的健康检查
+
+在 `common/frontends.json` 的 `control.bucket_pool.frontend_probes` 中按 frontend ID 配置。下面的示例只调整 `web-mh`，保留 `bucket_pool` 里的其他字段。
+
+```json
+{
+  "frontend_probes": {
+    "web-mh": {"timeout_seconds": 5, "liveness_failure_threshold": 6}
+  }
+}
+```
+
+`timeout_seconds` 是启动、就绪和存活探针每次请求的超时秒数。`liveness_failure_threshold` 只调整触发容器重启所需的连续失败次数。两个值均为正整数，默认分别为 1 和 3。示例保留就绪探针连续 3 次失败的阈值，启动探针仍按桶的启动预算计算。没有配置的 frontend 沿用原探针策略。
+
+先校验总表，再在没有在途请求时重启 `container-up`。CU 会在创建或重新唤醒桶时生成探针。运行中的桶需要单独更新 Deployment 的 Pod 模板才会立即生效，此操作会重建 Pod。验收时只查看超时、失败阈值和重启次数，探针的 HTTP 请求头含有凭据。
+
 ## 3. 启动命令
 
 按顺序执行，每步检查通过再继续：

@@ -24,7 +24,8 @@ from container_up.server import create_app as control_app
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform != "linux" or not os.environ.get("OPENCODE_TEST_BINARY"),
     reason="requires the pinned Linux executable")
-async def test_complete_protocol_chain_and_restart_replay(tmp_path, caplog):
+@pytest.mark.parametrize("override", [False, True])
+async def test_complete_protocol_chain_and_restart_replay(tmp_path, caplog, override):
     caplog.set_level("INFO", logger="request_timing")
     model_port, cu_port, gw_port = port(), port(), port()
     common = tmp_path / "common"
@@ -94,8 +95,19 @@ async def test_complete_protocol_chain_and_restart_replay(tmp_path, caplog):
                 async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gw_port}", timeout=45) as http:
                     body = {"request_id": "r", "user_id": "alice", "content": "hello", "stream": True,
                             "project_path": str(project)}
+                    if override:
+                        body["model_config"] = {
+                            "provider": "openai-compatible", "baseURL": f"http://127.0.0.1:{model_port}/v1",
+                            "apiKey": "local-override-secret", "model": "requested-model", "name": "Display name",
+                            "contextWindow": 1048576, "maxOutputTokens": 327680, "reasoningEffort": "high",
+                            "inputModalities": ["text", "image"], "outputModalities": ["text"],
+                        }
                     response = await http.post("/inbound-sync/web", json=body)
                     assert response.status_code == 200, response.text
+                    if override:
+                        assert "local-override-secret" not in response.text
+                        assert any(call.get("model") == "requested-model" and call.get("reasoning_effort") == "high"
+                                   and call.get("tools") for call in model_calls)
                     assert 'event: adapter.event' in response.text
                     assert 'event: opencode.event' not in response.text
                     frames = response.text.split("\n\n")

@@ -31,9 +31,10 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 | `content` | `string` | 是 | 用户文本或附件处理要求，最长 200000 字符。仅传附件时也须提供，可填空字符串 |
 | `attachments` | `array` | 否 | 附件引用列表，默认 `[]`，最多 32 个。支持 URL 字符串或附件对象，详见第 4 节；不传文件二进制或 Base64 |
 | `metadata` | `object` | 否 | 业务扩展信息，例如流水号、页面来源。默认 `{}`，随请求记录并在响应中返回，不用于选择会话；provider/frontend_id 为 Gateway 按注册配置填入的保留字段 |
+| `model_config` | `object / null` | 否 | 只为本次请求指定模型。省略或传 `null` 时使用 frontend 的公共模型配置。详见[请求级模型配置](#请求级模型配置) |
 | `stream` | `boolean` | 否 | 默认 `false`，等待完成后返回 JSON；设为 `true` 时在同一响应中接收原生事件 SSE，见第 7 节。仅接受 JSON 布尔值 |
 
-未知请求字段会被忽略。参考异步文档中的 `raw` 不是本接口支持的业务字段，需要保留的信息放入 `metadata`。
+请求体顶层的未知字段会被忽略。`model_config` 内的未知字段会导致 HTTP 422。需要保留的业务信息放入 `metadata`。
 
 在工作区目录列表中选中“项目/巡检”后，可直接提交该目录的 `relative_path`。假设该用户工作区为 `/mnt/env/workspaces/web-test/alice`，以下两种写法等价。
 
@@ -130,6 +131,46 @@ Base：`http://<节点地址>:30081`。参考环境为 `http://192.168.199.168:3
 HTTP 200 只表示接口正常返回，前端仍须检查 `status`。例如 `status` 为 `failed` 时展示 `error`，不能按执行成功处理。
 
 创建新会话时不指定标题，由 OpenCode 根据用户消息异步生成。Driver 将原生会话变化和恢复得到的完整会话信息统一转换为 `session.updated` 等标准事件，Adapter 将已发事件按序记录和重放。主会话事件包含标题时，同时发出兼容通知 `adapter.session`；不另存标题状态，不为标题增加等待时间。查询响应的 `session_title` 从已记录的通知读取；未发出标题事件时为 `null`，查询不会访问引擎补取标题或修改事件记录。请求完成后不补造事件，Gateway 不缓存回复。
+
+### 请求级模型配置
+
+同步 JSON 和 SSE 请求使用相同的 `model_config`。所有模型字段直接放在该对象内。以下示例中的地址、密钥、模型 ID 和能力参数需要按实际供应商填写。
+
+```json
+{
+  "user_id": "alice",
+  "content": "分析这份报告",
+  "model_config": {
+    "provider": "openai-compatible",
+    "baseURL": "https://model.example.com/v1",
+    "apiKey": "YOUR_REQUEST_API_KEY",
+    "model": "DeepSeek-V4.1-Flash-1017",
+    "name": "DeepSeek Flash",
+    "contextWindow": 1048576,
+    "maxOutputTokens": 327680,
+    "reasoningEffort": "high",
+    "inputModalities": ["text", "image"],
+    "outputModalities": ["text"]
+  }
+}
+```
+
+| 字段 | 必填 | 取值及默认行为 |
+| --- | --- | --- |
+| `provider` | 是 | 协议名，支持 `openai-compatible`、`openai`、`anthropic`、`google` |
+| `baseURL` | 是 | 上游 HTTP(S) 基地址，包含所需的版本前缀 |
+| `apiKey` | 是 | 上游密钥，由可信服务端注入 |
+| `model` | 是 | 上游模型 ID |
+| `name` | 否 | 模型显示名，默认与 `model` 相同，不改变上游模型 ID |
+| `contextWindow` | 否 | 上下文窗口大小，正整数，默认 32768 |
+| `maxOutputTokens` | 否 | 最大输出 token 数，正整数，默认 8192，不能超过 `contextWindow` |
+| `reasoningEffort` | 否 | `none`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。省略时不指定推理强度 |
+| `inputModalities` | 否 | 模型支持的输入类型，默认 `["text", "image"]` |
+| `outputModalities` | 否 | 模型支持的输出类型，默认 `["text"]` |
+
+两个模态字段各自接受非空、无重复项的数组，元素可选 `text`、`image`、`audio`、`video`、`pdf`。模态声明用于引擎选择可用能力，实际支持情况取决于上游模型和协议，响应格式保持不变。推理强度同样受上游支持范围限制。上述显示名、推理强度和模态字段传 `null` 等同于省略。
+
+提供 `model_config` 时，窗口和输出上限使用本表默认值或请求中的显式值。使用大窗口模型时请显式传入实际限额，避免误用 32768 的默认窗口。嵌套的 `limit`、`settings`、`modalities` 对象会被拒绝。使用相同 `request_id` 重试时需保持模型配置一致，否则返回 HTTP 409。
 
 ## 2. 超时与查询请求
 

@@ -14,6 +14,13 @@ const packages = {
 type RequestModel = {
   provider: keyof typeof packages; baseURL: string; apiKey: string; model: string
   contextWindow: number; maxOutputTokens: number
+  name?: string; reasoningEffort?: string
+  inputModalities?: string[]; outputModalities?: string[]
+}
+
+function validModalities(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.length > 0 &&
+    value.every(item => typeof item === "string" && item.trim().length > 0))
 }
 
 function readModel(config: any, reference: string): RequestModel {
@@ -28,6 +35,9 @@ function readModel(config: any, reference: string): RequestModel {
     const value = JSON.parse(Buffer.concat([cipher.update(Buffer.from(envelope.ciphertext, "base64")), cipher.final()]).toString())
     if (!Object.hasOwn(packages, value.provider) || typeof value.apiKey !== "string" || !value.apiKey ||
         typeof value.model !== "string" || !value.model || !/^https?:\/\//.test(value.baseURL) ||
+        (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) ||
+        (value.reasoningEffort !== undefined && (typeof value.reasoningEffort !== "string" || !value.reasoningEffort.trim())) ||
+        !validModalities(value.inputModalities) || !validModalities(value.outputModalities) ||
         !Number.isInteger(value.contextWindow) || !Number.isInteger(value.maxOutputTokens) ||
         value.maxOutputTokens <= 0 || value.contextWindow < value.maxOutputTokens) throw new Error()
     return value
@@ -53,14 +63,16 @@ export async function requestModels(ctx: Parameters<Plugin.Plugin["setup"]>[0], 
       // select the wire protocol; credentials are injected only at request time.
       const registration = ctx.model.transform(editor => editor.update(event.model.providerID, id, draft => {
         draft.modelID = model.model as typeof draft.modelID
-        draft.name = model.model
+        draft.name = model.name ?? model.model
         draft.package = packages[model.provider]
-        draft.settings = {apiKey: false, baseURL: model.baseURL, transport: "http"}
+        draft.settings = {apiKey: false, baseURL: model.baseURL, transport: "http",
+          ...(model.reasoningEffort !== undefined ? {reasoningEffort: model.reasoningEffort} : {})}
         draft.headers = {}
         draft.body = {}
         draft.variants = []
         draft.limit = {context: model.contextWindow, output: model.maxOutputTokens}
-        draft.capabilities = {tools: true, input: ["text", "image"], output: ["text"]}
+        draft.capabilities = {tools: true, input: model.inputModalities ?? ["text", "image"],
+          output: model.outputModalities ?? ["text"]}
         draft.enabled = false // available to resolution, hidden from the picker
       }))
       registered.set(key, registration)

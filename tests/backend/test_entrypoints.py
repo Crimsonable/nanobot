@@ -106,3 +106,35 @@ def test_pod_entry_starts_adapter_and_exposes_only_protocol_port():
     assert env["ADAPTER_TOKEN"] == "test"
     assert json.loads(env["MANAGED_BUCKET"])["frontend_id"] == "web-test"
     assert not any("RPC" in key for key in env)
+
+
+def test_frontend_probe_settings_are_scoped_to_the_selected_bucket(registry):
+    raw = json.loads(registry.read_text(encoding="utf-8"))
+    raw["control"].setdefault("bucket_pool", {})["frontend_probes"] = {
+        "web-test": {"timeout_seconds": 5, "liveness_failure_threshold": 6}
+    }
+    registry.write_text(json.dumps(raw), encoding="utf-8")
+    manager = BucketManager(load_frontends(registry).control_config())
+
+    def container(frontend):
+        spec = manager.deployment(f"opencode-bucket-{frontend}-0123456789ab", frontend, "test")
+        return spec["spec"]["template"]["spec"]["containers"][0]
+
+    selected, other = container("web-test"), container("web-other")
+    for name in ("startupProbe", "readinessProbe", "livenessProbe"):
+        assert selected[name]["timeoutSeconds"] == 5
+        assert selected[name]["httpGet"] == other[name]["httpGet"]
+        assert "timeoutSeconds" not in other[name]
+    assert selected["livenessProbe"]["failureThreshold"] == 6
+    assert "failureThreshold" not in other["livenessProbe"]
+    assert "failureThreshold" not in selected["readinessProbe"]
+    assert selected["startupProbe"]["failureThreshold"] == other["startupProbe"]["failureThreshold"]
+
+
+@pytest.mark.parametrize("setting", ["timeout_seconds", "liveness_failure_threshold"])
+def test_bucket_probe_settings_require_positive_values(registry, setting):
+    raw = json.loads(registry.read_text(encoding="utf-8"))
+    raw["control"].setdefault("bucket_pool", {})["frontend_probes"] = {"web-test": {setting: 0}}
+    registry.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match=setting):
+        load_frontends(registry)

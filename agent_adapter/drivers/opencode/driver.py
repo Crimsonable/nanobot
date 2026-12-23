@@ -17,6 +17,7 @@ from agent_adapter.drivers.base import Observation, SessionChanges
 from agent_adapter.drivers.opencode import ARCHIVE_FORMAT
 from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.history import history_at_workspace, verify_history
+from agent_adapter.drivers.opencode.jobs import TurnScope
 from agent_adapter.drivers.opencode.logger import SessionLogger
 from agent_adapter.drivers.opencode.observation import (
     Turn,
@@ -150,6 +151,7 @@ class OpenCodeDriver:
             self.config.adapter.context_root.mkdir(parents=True, exist_ok=True)
             env = {**os.environ, **self.environment()}
             env.pop("ADAPTER_TOKEN", None)
+            self.native.capture_jobs = True
             self.process = await asyncio.create_subprocess_exec(str(self.options.binary), "serve",
                 "--hostname", "127.0.0.1", "--port", str(self.options.port),
                 cwd=self.config.adapter.context_root, env=env, start_new_session=os.name != "nt")
@@ -218,6 +220,8 @@ class OpenCodeDriver:
                         self.events.append(event)
                         # A new child may not be part of its parent's last observed tree yet.
                         session = data.get("parentID") if event["type"] == "session.created" else data.get("sessionID")
+                        if session:
+                            self.native.job_watch.reset({session})
                         self.changes.notify(session)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 log.warning("engine event stream reconnecting")
@@ -339,6 +343,10 @@ class OpenCodeDriver:
     async def observe(self, submit: Submit, checkpoint):
         if delta := project_deltas(checkpoint, self.events):
             return delta
+        with self.native.job_watch.probing({submit.session_id}):
+            return await self._reconcile(submit, checkpoint)
+
+    async def _reconcile(self, submit, checkpoint):
         # Capture before the first await. Lifecycle changes during reconciliation
         # must be considered again, even if the older history did not contain them.
         cursor = self.events.cursor()
@@ -352,19 +360,27 @@ class OpenCodeDriver:
         history = await messages(self.native.http, root, message_id=native["message_id"])
         if not history:
             waiting = any(item["id"] == native["message_id"] for item in await self.native.inbox(root))
-            inactive = not waiting and await self.native.idle([{"id": root}], ignore_inbox=root)
+            inactive = not waiting and await self.native.idle(await self.native.tree(root), ignore_inbox=root)
             expired = self._inactive(checkpoint, "missing", inactive)
             return Observation(checkpoint=checkpoint, result=Result(request_id=submit.request_id,
                 status="failed", error="NATIVE_INPUT_MISSING") if expired else None)
 
         turn = Turn.from_history(history)
         tree = await self.native.tree(root)
+        scope = TurnScope(submit.request_id, turn.messages[0]["time"]["created"])
+        timelines = {root: turn.messages}
+        for info in tree[1:]:
+            sid = info["id"]
+            child = await messages(self.native.http, sid, since=turn.start, through_user=True)
+            visible = scope.timeline(sid, child, turn.start, turn.end)
+            if visible or not scope.foreign(sid):
+                timelines[sid] = visible
         self.changes.include_tree(root, tree)
         settled = turn.has_next
         streaming = False
         if not settled:
             # Queued later inputs do not keep a completed/interrupted turn open.
-            inactive = await self.native.idle(tree, ignore_inbox=root)
+            inactive = await self.native.idle(tree, ignore_inbox=root, scope=scope)
             last = turn.messages[-1]
             explicit_end = last["type"] == "idle" or (
                 last["type"] == "assistant" and last.get("error") and last["time"].get("completed") is not None)
@@ -374,22 +390,21 @@ class OpenCodeDriver:
                 streaming = True
             if settled:
                 # Jobs can change session resources while idle() is being checked.
-                tree = await self.native.tree(root)
+                latest = await self.native.tree(root)
+                if scope.snapshot(latest) != scope.snapshot(tree):
+                    return Observation(checkpoint=checkpoint)
+                tree = latest
 
-        live_events = list(self.events)
-        timelines = {}
-        for info in tree:
-            sid = info["id"]
-            if sid == root:
-                timelines[sid] = turn.messages
-            else:
-                child = await messages(self.native.http, sid, since=turn.start)
-                timelines[sid] = [m for m in child if turn.start <= m["time"]["created"] < turn.end]
+        tree = [info for info in tree if info["id"] in timelines]
+        live_events = [e for e in self.events if not scope.foreign((e.get("data") or {}).get("sessionID"))]
 
         if not settled:
             await self._resolve_questions(submit, timelines)
         output, accepted = project_observation(submit.request_id, checkpoint, turn, tree,
                                                timelines, live_events, settled=settled)
+        if settled and scope.interrupted and (output.result.status == "completed" or output.result.error == "EMPTY_RESULT"):
+            output.result = output.result.model_copy(update={"status": "failed",
+                "error": "NATIVE_SUBAGENT_INTERRUPTED", "partial": bool(output.result.content)})
         if streaming and not any(sid in timelines for sid, _ in self.question_timers):
             track_stream(output.checkpoint, cursor, turn, timelines)
         owner = {**submit.identity.model_dump(), "chat_id": submit.chat_id}

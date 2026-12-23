@@ -1,5 +1,4 @@
 import asyncio
-from support import message_id
 import json
 import os
 from unittest.mock import AsyncMock
@@ -7,18 +6,23 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from pydantic import ValidationError
-from support import configure_pool
+from support import configure_pool, message_id
 
 from agent_backend.config import BucketSettings, ControlConfig, GatewaySettings
 from agent_backend.ingress import Inbound
 from agent_backend.request_model import RequestModel, RequestModelStore
 from channel_gateway.channel_service import ChannelService
-from channel_gateway.server import ControlClient, create_app as gateway_app
+from channel_gateway.server import ControlClient
+from channel_gateway.server import create_app as gateway_app
 from container_up.server import create_app as control_app
-
 
 MODEL = {"provider": "openai-compatible", "baseURL": "https://model.example/v1",
          "apiKey": "test-request-secret", "model": "requested-model"}
+CUSTOM = {
+    **MODEL, "name": "Display name", "contextWindow": 1048576, "maxOutputTokens": 327680,
+    "reasoningEffort": "high", "inputModalities": ["text", "image", "pdf"],
+    "outputModalities": ["text", "audio"],
+}
 
 
 def test_model_contract_and_encrypted_restart_safe_storage(tmp_path):
@@ -28,6 +32,9 @@ def test_model_contract_and_encrypted_restart_safe_storage(tmp_path):
     assert MODEL["apiKey"] not in inbound.model_dump_json()
     assert "model_config" not in Inbound(user_id="alice", content="hi").wire()
     model = inbound.model_override
+    assert model.wire() == {**MODEL, "contextWindow": 32768, "maxOutputTokens": 8192}
+    assert RequestModel(**MODEL, name=None, reasoningEffort=None,
+                        inputModalities=None, outputModalities=None).wire() == model.wire()
     store = RequestModelStore(tmp_path)
     reference = store.save("request", model)
     assert RequestModelStore(tmp_path).load(reference).wire() == model.wire()
@@ -53,6 +60,10 @@ def test_model_contract_and_encrypted_restart_safe_storage(tmp_path):
     {"baseURL": "https://key@example.test"}, {"baseURL": "https://example.test?key=secret"},
     {"apiKey": ""}, {"apiKey": "key\r\nx-header: bad"}, {"model": " "},
     {"contextWindow": 100, "maxOutputTokens": 101}, {"contextWindow": True},
+    {"name": " "}, {"name": "a\nb"}, {"reasoningEffort": "unknown"}, {"reasoningEffort": 2},
+    {"inputModalities": []}, {"inputModalities": ["text", "text"]}, {"outputModalities": "text"},
+    {"outputModalities": ["unknown"]}, {"settings": {"reasoningEffort": "high"}},
+    {"modalities": {"input": ["text"]}}, {"limit": {"context": 32768}},
 ])
 def test_invalid_model_configuration(patch):
     with pytest.raises(ValidationError):
@@ -107,6 +118,26 @@ async def test_gateway_control_native_roundtrip_retry_and_default(tmp_path):
             default_row = cu.state.service.db.get("request", "default")
             assert "model_config_ref" not in native.inputs[message_id(default_row)]
             assert default_row["submit"]["session_id"] == record["submit"]["session_id"]
+
+            # Exercise the sync route and both encrypted stores, stopping before model generation.
+            gw.state.service.wait = AsyncMock(return_value={"status": "completed"})
+            sync = {**body, "request_id": "sync-custom", "model_config": CUSTOM}
+            for _ in range(2):
+                response = await http.post("/inbound-sync/web", json=sync)
+                assert response.status_code == 200, response.text
+            row = cu.state.service.db.get("request", sync["request_id"])
+            ref = native.inputs[message_id(row)]["model_config_ref"]
+            assert RequestModelStore(state_root).load(ref).wire() == CUSTOM
+            assert cu.state.service.request_models.load(ref).wire() == CUSTOM
+            assert CUSTOM["apiKey"] not in json.dumps(row)
+            for patch in [{"name": "Changed"}, {"reasoningEffort": "low"},
+                          {"inputModalities": ["text"]}, {"outputModalities": ["text"]}]:
+                changed = {**sync, "model_config": {**CUSTOM, **patch}}
+                assert (await http.post("/inbound-sync/web", json=changed)).status_code == 409
+            invalid = await http.post("/inbound-sync/web", json={
+                **sync, "model_config": {**CUSTOM, "modalities": {"input": ["text"]}},
+            })
+            assert invalid.status_code == 422 and CUSTOM["apiKey"] not in invalid.text
     finally:
         await gw.state.service.intake.close()
         await asyncio.gather(*gw.state.service.tasks, return_exceptions=True)

@@ -83,13 +83,19 @@ OpenCode、原生配置和插件使用仓库固定的同一版本。CU 等待 Ad
     "baseURL": "https://model.example.com/v1",
     "apiKey": "YOUR_REQUEST_API_KEY",
     "model": "your-model",
+    "name": "Example model",
     "contextWindow": 32768,
-    "maxOutputTokens": 8192
+    "maxOutputTokens": 8192,
+    "reasoningEffort": "high",
+    "inputModalities": ["text", "image"],
+    "outputModalities": ["text"]
   }
 }
 ```
 
 `model_config` 可省略或为 `null`，此时沿用 frontend 的公共模型/provider 配置。提供时必须包含 `provider`、`baseURL`、`apiKey`、`model`，不把不完整配置与公共凭证混用。`contextWindow` 和 `maxOutputTokens` 可省略，默认分别为 32768、8192；输出上限不能大于上下文窗口。应由前端按实际模型能力填写。
+
+`name`、`reasoningEffort`、`inputModalities`、`outputModalities` 都是可选的平铺字段。省略时使用模型 ID 作为显示名，不指定推理强度，并声明支持文本和图片输入、文本输出。完整取值见[同步接口的请求级模型配置](WEB_FRONTEND_SYNC_API.md#请求级模型配置)。
 
 `provider` 表示接口协议，支持 `openai-compatible`（Chat Completions）、`openai`（Responses）、`anthropic`（Messages）、`google`（Gemini）。它不是公共配置里的 provider ID，也不是可任意指定的 npm 包名。`baseURL` 为包含所需版本前缀的 HTTP(S) 基地址，不包含具体生成端点、鉴权查询参数或用户名密码。前端无需提前在 OpenCode 公共配置中登记请求模型名；公共默认模型仍需正确配置。
 

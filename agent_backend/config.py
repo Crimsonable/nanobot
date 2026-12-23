@@ -242,6 +242,11 @@ class Frontend(StrictModel):
         return bindings
 
 
+class BucketProbeSettings(StrictModel):
+    timeout_seconds: int = Field(default=1, ge=1)
+    liveness_failure_threshold: int = Field(default=3, ge=1)
+
+
 class BucketPoolConfig(StrictModel):
     namespace: str = "opencode-sv"
     name_prefix: str = Field(default="opencode-bucket", pattern=r"^[a-z][a-z0-9-]{0,35}$")
@@ -249,6 +254,7 @@ class BucketPoolConfig(StrictModel):
     image_pull_policy: Literal["Always", "IfNotPresent", "Never"] = "IfNotPresent"
     max_sessions_per_bucket: int = Field(default=16, ge=1)
     ready_timeout_seconds: int = Field(default=120, ge=1)
+    frontend_probes: dict[str, BucketProbeSettings] = Field(default_factory=dict)
     sweep_interval_seconds: int = Field(default=10, ge=1)
     engine_host_path: str = "/data/opencode_backend_k8s/opencode"
     data_pvc: str = "opencode-data-pvc"

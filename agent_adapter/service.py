@@ -283,6 +283,11 @@ class AdapterService:
                     result = Result(**outcome)
                 else:
                     result = result.model_copy(update={**outcome, "partial": bool(result.content)})
+            # Quiet workers and orphan checks can poll the same large snapshot
+            # many times. Leave an unchanged checkpoint (and any callbacks) alone.
+            if (result is None and observation is not None and row.get("admitted")
+                    and not observation.events and observation.checkpoint == row["checkpoint"]):
+                return False
             latest, result = self._commit_poll(rid, observation, result)
             if "first_text_sequence" in latest and "first_text_sequence" not in row:
                 request_stage(rid, "first_text_committed", sequence=latest["first_text_sequence"])

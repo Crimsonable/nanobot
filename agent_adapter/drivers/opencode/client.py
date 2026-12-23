@@ -7,11 +7,14 @@ from pathlib import Path
 import httpx
 
 from agent_adapter.drivers.opencode import ENGINE_VERSION
+from agent_adapter.drivers.opencode.jobs import JobWatch, generation, latest_owner, request_owner
 from agent_adapter.drivers.opencode.transport import messages
 
 
 class OpenCode:
     def __init__(self, endpoint: dict):
+        self.job_watch = JobWatch()
+        self.capture_jobs = False
         self.http = httpx.AsyncClient(base_url=endpoint["url"],
             auth=("opencode", endpoint["password"]), timeout=30, trust_env=False)
 
@@ -30,6 +33,10 @@ class OpenCode:
         state = await self.call("GET", "/api/experimental/migration/v1")
         if state["status"] == "error":
             raise RuntimeError("OpenCode storage migration failed")
+        if state["status"] == "completed" and self.capture_jobs:
+            # The adapter has not opened its listener or started recovery yet.
+            self.job_watch.begin(await self.list_jobs())
+            self.capture_jobs = False
         return state["status"] == "completed"
 
     async def session(self, session_id):
@@ -127,11 +134,69 @@ class OpenCode:
                     seen.add(child["id"])
         return result
 
+    async def list_jobs(self, root=None):
+        params = {"sessionID": root, "descendants": "true"} if root else None
+        return (await self.call("GET", "/api/experimental/job", params=params))["data"]
+
+    async def _jobs_block(self, jobs, scope=None):
+        # A job can outlive its owning turn. Inspect every candidate in this
+        # pass so a large fan-out pays one grace interval, not one per child.
+        blocked = False
+        for job in jobs:
+            key = generation(job)
+            if key is None:
+                blocked = True
+                continue
+            _, parent, child, started = key
+            try:
+                info = await self.session(child)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+                # Only an inherited job can be orphaned by a missing session.
+                # A child of the current worker may still be registering.
+                if key not in self.job_watch.inherited:
+                    blocked = True
+                    continue
+                info, tail = {}, []
+            else:
+                if info.get("parentID") != parent or await self.inbox(child) or await self.forms(child):
+                    self.job_watch.reset({child})
+                    blocked = True
+                    continue
+                tail = (await self.call("GET", f"/api/session/{child}/message",
+                                        params={"order": "desc", "limit": 2}))["data"]
+            last = tail[0] if tail else {}
+            ended = last.get("type") == "idle" and last["time"]["created"] >= started
+            # Current-process silent work is protected, including long
+            # tools, unless the engine has actually recorded its end.
+            if key not in self.job_watch.inherited and not ended:
+                self.job_watch.reset({child})
+                blocked = True
+                continue
+            if not self.job_watch.check(key, (job, info.get("id"), info.get("time"), tail)):
+                blocked = True
+            elif scope and (not ended or last.get("outcome") != "succeeded"):
+                scope.interrupted = True
+        return blocked
+
+    async def _active(self):
+        active = (await self.call("GET", "/api/session/active"))["data"]
+        if active:
+            self.job_watch.reset(active)
+        return active
+
     async def busy(self):
         """Native ownership, durable inboxes and jobs are the source of truth."""
-        if (await self.call("GET", "/api/session/active"))["data"]:
+        with self.job_watch.probing():
+            return await self._busy()
+
+    async def _busy(self):
+        if await self._active():
             return True
-        if (await self.call("GET", "/api/experimental/job"))["data"]:
+        jobs = await self.list_jobs()
+        self.job_watch.refresh(jobs)
+        if await self._jobs_block(jobs):
             return True
         params = {"limit": 100}
         while True:
@@ -146,21 +211,47 @@ class OpenCode:
                 break
             params = {"limit": 100, "cursor": cursor}
         # An inbox can have been consumed while we were enumerating sessions.
-        return bool((await self.call("GET", "/api/session/active"))["data"]
-                    or (await self.call("GET", "/api/experimental/job"))["data"])
+        if await self._active():
+            return True
+        current = await self.list_jobs()
+        return bool(current != jobs or (current and await self._active()) or not self.job_watch.confirmed(jobs))
 
-    async def idle(self, sessions, *, ignore_inbox=None):
-        active = (await self.call("GET", "/api/session/active"))["data"]
-        if any(info["id"] in active for info in sessions):
-            return False
-        for info in sessions:
-            if info["id"] != ignore_inbox and await self.inbox(info["id"]):
-                return False
+    async def idle(self, sessions, *, ignore_inbox=None, scope=None):
+        with self.job_watch.probing({s["id"] for s in sessions}):
+            return await self._idle(sessions, ignore_inbox, scope)
+
+    async def _idle(self, sessions, ignore_inbox, scope):
         if not sessions:
             return True
-        jobs = await self.call("GET", "/api/experimental/job", params={
-            "sessionID": sessions[0]["id"], "descendants": "true"})
-        return not jobs["data"]
+        relevant = {s["id"] for s in sessions if not scope or not scope.foreign(s["id"])}
+        active = await self._active()
+        if relevant.intersection(active):
+            return False
+        for info in sessions:
+            sid = info["id"]
+            if sid == ignore_inbox:
+                continue
+            inbox = await self.inbox(sid)
+            if inbox and (not scope or any(request_owner(item.get("payload") or {}) in
+                                           (None, scope.request_id) for item in inbox)):
+                self.job_watch.reset({sid})
+                return False
+        root = sessions[0]["id"]
+        listed = await self.list_jobs(root)
+        jobs = [job for job in listed if not scope or scope.includes_job(job)]
+        relevant.update(job.get("childSessionID") for job in jobs)
+        if relevant.intersection(active):
+            return False
+        if jobs and await self.forms(root):
+            self.job_watch.reset(relevant)
+            return False
+        if await self._jobs_block(jobs, scope):
+            return False
+        # Consumption and a newly registered job can race the first scan.
+        current = await self.list_jobs(root)
+        if jobs != [job for job in current if not scope or scope.includes_job(job)]:
+            return False
+        return not relevant.intersection(await self._active()) and self.job_watch.confirmed(jobs)
 
     async def interrupt(self, session_id):
         await self.call("POST", f"/api/session/{session_id}/interrupt")
@@ -173,7 +264,18 @@ class OpenCode:
         # A subsequent native user turn already owns the foreground execution.
         if not timeline or any(m["type"] == "user" for m in timeline[1:]):
             return
-        for info in reversed(await self.tree(sid)):
+        owner = request_owner(timeline[0])
+        tree = await self.tree(sid)
+        for info in reversed(tree):
+            if info["id"] != sid:
+                child = await messages(self.http, info["id"], through_user=True)
+                if not owner or latest_owner(child) != owner:
+                    continue
+            elif len(tree) > 1:
+                # A different turn can start while we are joining children.
+                current = await messages(self.http, sid, through_user=True)
+                if next((m["id"] for m in reversed(current) if m["type"] == "user"), None) != mid:
+                    return
             await self.interrupt(info["id"])
 
     async def export_session(self, session_id):

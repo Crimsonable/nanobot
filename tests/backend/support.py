@@ -4,14 +4,16 @@ import time
 
 import httpx
 
-from agent_backend.config import BucketSettings, BucketConfig
-from agent_backend.adapter_client import AdapterClient
-from agent_backend.models import digest
+from agent_adapter.drivers.opencode.client import OpenCode
 from agent_adapter.drivers.opencode.driver import OpenCodeDriver
+from agent_adapter.drivers.opencode.jobs import JobWatch
 from agent_adapter.server import create_app
+from agent_backend.adapter_client import AdapterClient
+from agent_backend.config import BucketConfig, BucketSettings
+from agent_backend.models import digest
 
 
-class FakeNative:
+class FakeNative(OpenCode):
     version = "2.5.1"
 
     def __init__(self):
@@ -21,6 +23,7 @@ class FakeNative:
         self.working = set()
         self.inboxes = {}
         self.jobs = []
+        self.job_watch = JobWatch()
         self.http = httpx.AsyncClient(
             base_url="http://native", transport=httpx.MockTransport(self.respond)
         )
@@ -87,11 +90,7 @@ class FakeNative:
         return self.inboxes.get(sid, [])
 
     async def busy(self):
-        return bool(self.active or self.working or self.jobs or any(self.inboxes.values()))
-
-    async def idle(self, tree, *, ignore_inbox=None):
-        return not (self.active or self.jobs or any(s['id'] in self.working for s in tree)
-                    or any(self.inboxes.get(s['id']) for s in tree if s['id'] != ignore_inbox))
+        return bool(self.active or self.working or any(self.inboxes.values()) or await super().busy())
 
     async def cancel_input(self, native):
         self.active = False
@@ -99,13 +98,13 @@ class FakeNative:
         self.inboxes[native['session_id']] = []
 
     async def call(self, method, path, **kwargs):
-        return {
-            "data": {"s": {}}
-            if self.active and path.endswith("/active")
-            else self.jobs
-            if path.endswith("/job")
-            else []
-        }
+        if path.endswith("/active"):
+            return {"data": dict.fromkeys(self.sessions if self.active else self.working, {})}
+        if path.endswith("/job"):
+            return {"data": self.jobs}
+        if path.endswith("/message"):
+            return {"data": self.history.get(path.split("/")[3], [])[-2:][::-1]}
+        return {"data": []}
 
     async def export_session(self, sid):
         return copy.deepcopy({"info": self.sessions[sid], "messages": self.history[sid]})

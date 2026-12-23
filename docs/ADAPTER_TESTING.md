@@ -61,6 +61,7 @@ Windows 可执行跨后端契约、恢复和多数业务测试；工作区安全
 | D02 原生进程与资源 | 仅监听回环、隔离 bucket token 与 callback token、启动前插件/权限检查、MCP 配置转换与删除、私有配置不被改写、SSE 多行解析 | `backend/test_opencode_driver_contract.py` |
 | D03 兼容投影/权限 | 文本/推理/tool/permission/question/compaction 投影、工具身份、分步用量、原生入队冲突与取消范围、模型上下文继承和 shell 文件权限 | `backend/test_legacy_events.py`, `test_native_reply.py`, `test_native_http.py`, `opencode_plugin/test.mjs` |
 | D04 增量处理 | 根会话与子会话增量和完整投影一致、提交失败重试、事件溢出、重连、定期核对、原生历史读取次数 | `backend/test_incremental_observation.py`, `test_opencode_upgrade_live.py` |
+| D05 子任务恢复 | 按请求隔离复用的子会话、25 条残留并存、静默长任务、探测失败与重新活跃、重启后唯一终态及同会话继续执行 | `backend/test_subagent_jobs.py`, `test_subagent_restart_live.py` |
 | L01 真实进程 | Adapter 子进程启停、真实 HTTP/SSE、附件插件、持久化重放、原生队列/权限/子 agent、四种模型协议与请求覆盖 | `backend/test_adapter_live.py`, `test_native_buckets_live.py`, `test_request_model_live.py` |
 
 ## 增加一个 Agent 后端
